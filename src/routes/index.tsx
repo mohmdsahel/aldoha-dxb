@@ -1,24 +1,189 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { ArrowUpRight, ChevronRight, Check } from "lucide-react";
+import hero from "@/assets/hero.jpg";
+import trade from "@/assets/trade.jpg";
+import { SiteLayout } from "@/components/site/SiteLayout";
+import { brands, pad, PHONE_HREF, products } from "@/lib/site-data";
 
-// No head() here: the home route inherits title/description/og/twitter from
-// __root.tsx, and ships no og:image so serve-time hosting can inject the
-// project's social preview (explicit og:image or latest screenshot).
 export const Route = createFileRoute("/")({
+  head: () => ({
+    meta: [
+      { title: "Al Doha General Trading | The Right Part. The Right Fit." },
+      {
+        name: "description",
+        content:
+          "Trusted UAE distributor, wholesaler and dealer of genuine, aftermarket and reconditioned automotive parts. Trading from Dubai since 1994.",
+      },
+      { property: "og:title", content: "Al Doha General Trading | The Right Part. The Right Fit." },
+      {
+        property: "og:description",
+        content: "Genuine, Tijari and reconditioned automotive parts across the UAE since 1994.",
+      },
+    ],
+  }),
   component: Index,
 });
 
-// IMPORTANT: Replace this placeholder. See ./README.md for routing conventions.
+const stats = [
+  ["30+", "Years of trade expertise"],
+  ["05", "Active UAE locations"],
+  ["12+", "Vehicle brand families"],
+  ["360°", "Parts & accessories supply"],
+];
+
 function Index() {
   return (
-    <div
-      className="flex min-h-screen items-center justify-center"
-      style={{ backgroundColor: "#fcfbf8" }}
-    >
-      <img
-        data-lovable-blank-page-placeholder="REMOVE_THIS"
-        src="https://cdn.gpteng.co/blank-app-v1.svg"
-        alt="Your app will live here!"
-      />
-    </div>
+    <SiteLayout>
+      <section className="relative isolate overflow-hidden bg-navy text-navy-foreground">
+        <img
+          src={hero}
+          alt="White sports car at dusk with the Dubai skyline behind"
+          width={1920}
+          height={1088}
+          className="absolute inset-0 -z-10 h-full w-full object-cover opacity-60"
+        />
+        <div className="absolute inset-0 -z-10 bg-gradient-to-r from-navy via-navy/70 to-transparent" />
+        <div className="container-site py-24 md:py-40">
+          <p className="text-xs font-semibold uppercase tracking-[0.2em]">
+            Trading since 1994 · Dubai, UAE
+          </p>
+          <h1 className="mt-6 text-6xl font-semibold md:text-9xl">
+            The right part.
+            <br />
+            <span className="text-primary">The right fit.</span>
+          </h1>
+          <p className="mt-8 max-w-lg text-lg font-light opacity-90">
+            Al Doha General Trading is a trusted UAE distributor, wholesaler and dealer of genuine,
+            aftermarket and reconditioned automotive parts.
+          </p>
+          <div className="mt-10 flex flex-wrap items-center gap-8">
+            <Link to="/products" className="btn-brand">
+              Explore our range <ArrowUpRight size={14} />
+            </Link>
+            <Link to="/about" className="btn-ghost">
+              Our story <ChevronRight size={14} />
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      <section className="bg-primary text-primary-foreground">
+        <div className="container-site grid grid-cols-2 md:grid-cols-4">
+          {stats.map(([n, l]) => (
+            <div key={l} className="border-l border-primary-foreground/30 px-6 py-8 first:border-l-0 md:first:border-l">
+              <p className="font-display text-5xl font-semibold">{n}</p>
+              <p className="mt-2 text-xs uppercase tracking-[0.12em] opacity-90">{l}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="container-site grid items-center gap-14 py-24 md:grid-cols-2">
+        <div className="relative">
+          <img
+            src={trade}
+            alt="Trade counter with engine block and gearbox"
+            width={1024}
+            height={1280}
+            loading="lazy"
+            className="aspect-[4/5] w-full object-cover"
+          />
+          <span className="absolute bottom-4 left-4 bg-navy px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.15em] text-navy-foreground">
+            Deira · Dubai
+          </span>
+        </div>
+        <div>
+          <p className="eyebrow">01 / Our advantage</p>
+          <h2 className="mt-4 text-5xl font-semibold text-navy md:text-6xl">
+            A trusted name in automotive trade
+          </h2>
+          <p className="mt-6 text-lg text-muted-foreground">
+            From the heart of Deira to workshops and markets across the region, we keep automotive
+            businesses moving with dependable parts and responsive service.
+          </p>
+          <ul className="mt-8 space-y-3">
+            {[
+              "Genuine, Tijari and reconditioned options",
+              "Trade-ready distribution across the UAE",
+              "Fast answers from people who know parts",
+            ].map((t) => (
+              <li key={t} className="flex items-center gap-3">
+                <Check size={18} className="text-primary" /> {t}
+              </li>
+            ))}
+          </ul>
+          <Link to="/about" className="btn-ghost mt-10">
+            About <ChevronRight size={14} />
+          </Link>
+        </div>
+      </section>
+
+      <section className="bg-secondary py-24">
+        <div className="container-site">
+          <p className="eyebrow">02 / What we supply</p>
+          <h2 className="mt-4 text-5xl font-semibold text-navy md:text-6xl">
+            Parts that keep <span className="text-primary">business moving.</span>
+          </h2>
+          <ul className="mt-12 grid gap-px border border-border bg-border md:grid-cols-2">
+            {products.slice(0, 6).map((p, i) => (
+              <li key={p}>
+                <Link
+                  to="/products"
+                  className="group flex items-center gap-5 bg-background px-6 py-6 transition-colors hover:bg-navy hover:text-navy-foreground"
+                >
+                  <span className="index-num text-lg">{pad(i + 1)}</span>
+                  <span className="flex-1 text-lg font-medium">{p}</span>
+                  <ArrowUpRight size={18} className="opacity-40 group-hover:opacity-100" />
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <Link to="/products" className="btn-brand mt-10">
+            View products <ArrowUpRight size={14} />
+          </Link>
+        </div>
+      </section>
+
+      <section className="container-site py-24">
+        <div className="flex flex-wrap items-end justify-between gap-6">
+          <div>
+            <p className="eyebrow">03 / Brand coverage</p>
+            <h2 className="mt-4 text-5xl font-semibold text-navy md:text-6xl">
+              One source. <span className="text-primary">Many marques.</span>
+            </h2>
+          </div>
+          <Link to="/brands" className="btn-ghost">
+            Brands <ChevronRight size={14} />
+          </Link>
+        </div>
+        <ul className="mt-12 grid grid-cols-2 gap-px border border-border bg-border md:grid-cols-4">
+          {brands.map((b) => (
+            <li key={b} className="bg-background px-5 py-8 font-display text-2xl font-semibold uppercase text-navy">
+              {b}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="bg-navy py-20 text-navy-foreground">
+        <div className="container-site flex flex-wrap items-center justify-between gap-8">
+          <div>
+            <p className="eyebrow">04 / Direct trade support</p>
+            <h2 className="mt-4 text-5xl font-semibold md:text-6xl">Need a part today?</h2>
+            <p className="mt-4 max-w-md opacity-80">
+              Talk to our team directly for availability, fitment and trade enquiries.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-4">
+            <a href={PHONE_HREF} className="btn-brand">
+              Call us
+            </a>
+            <Link to="/contact" className="btn-ghost border border-navy-foreground/40 px-6 py-3.5">
+              Send enquiry
+            </Link>
+          </div>
+        </div>
+      </section>
+    </SiteLayout>
   );
 }
