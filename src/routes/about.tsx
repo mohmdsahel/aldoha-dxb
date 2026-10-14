@@ -5,6 +5,8 @@ import { PageHeader, SiteLayout } from "@/components/site/SiteLayout";
 export const Route = createFileRoute("/about")({
   head: () => ({
     meta: [
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
       { title: "About Al Doha General Trading | Dubai Auto Parts Since 1994" },
       {
         name: "description",

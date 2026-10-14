@@ -6,6 +6,8 @@ import { pad, products } from "@/lib/site-data";
 export const Route = createFileRoute("/products")({
   head: () => ({
     meta: [
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
       { title: "Auto Parts Range | Engine Blocks, Gearboxes, Body Kits | Al Doha" },
       {
         name: "description",

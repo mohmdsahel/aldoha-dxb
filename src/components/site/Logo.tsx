@@ -1,14 +1,8 @@
+import logo from "@/assets/al-doha-logo.jpeg.asset.json";
+
 export function Logo({ className = "" }: { className?: string }) {
   return (
-    <span
-      className={`inline-flex flex-col items-center justify-center border-2 border-navy px-4 py-1.5 leading-none ${className}`}
-    >
-      <span className="font-display text-xl font-bold uppercase tracking-wider text-navy">
-        Al Doha
-      </span>
-      <span className="font-display text-xs font-semibold uppercase tracking-[0.3em] text-primary">
-        4×4 Acc
-      </span>
-    </span>
+    <img src={logo.url} alt="Al Doha 4×4 Acc" width={1280} height={640}
+      className={`h-16 w-32 object-contain sm:h-20 sm:w-40 ${className}`} />
   );
 }

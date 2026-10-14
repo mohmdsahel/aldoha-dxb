@@ -5,6 +5,8 @@ import { brands, pad } from "@/lib/site-data";
 export const Route = createFileRoute("/brands")({
   head: () => ({
     meta: [
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
       { title: "Vehicle Brands We Supply | Toyota, Nissan, BMW & More | Al Doha" },
       {
         name: "description",
