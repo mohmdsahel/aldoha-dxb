@@ -2,6 +2,9 @@ import { Link } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { ArrowUpRight, Mail, Menu, MessageCircle, Phone, X } from "lucide-react";
 import { Logo } from "./Logo";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { Button } from "@/components/ui/button";
+import { ScrollAnimations } from "./ScrollAnimations";
 import { EMAIL, PHONE, PHONE_HREF, WHATSAPP_1, WHATSAPP_2 } from "@/lib/site-data";
 
 const nav = [
@@ -14,6 +17,7 @@ const nav = [
 
 export function SiteLayout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const reduced = useReducedMotion();
   return (
     <div className="min-h-screen bg-background text-foreground">
       <div className="bg-navy text-navy-foreground">
@@ -51,16 +55,17 @@ export function SiteLayout({ children }: { children: ReactNode }) {
               Contact <ArrowUpRight size={14} />
             </Link>
           </nav>
-          <button
+          <Button variant="ghost" size="icon"
             className="md:hidden"
             aria-label="Toggle menu"
             onClick={() => setOpen((v) => !v)}
           >
             {open ? <X /> : <Menu />}
-          </button>
+          </Button>
         </div>
+        <AnimatePresence>
         {open && (
-          <nav className="container-site flex flex-col gap-1 border-t border-border pb-4 md:hidden">
+          <motion.nav initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={{ duration: reduced ? 0 : 0.25 }} className="container-site flex flex-col gap-1 overflow-hidden border-t border-border pb-4 md:hidden">
             {nav.map((n) => (
               <Link
                 key={n.to}
@@ -71,16 +76,17 @@ export function SiteLayout({ children }: { children: ReactNode }) {
                 {n.label}
               </Link>
             ))}
-          </nav>
+          </motion.nav>
         )}
+        </AnimatePresence>
       </header>
 
-      <main>{children}</main>
+      <ScrollAnimations>{children}</ScrollAnimations>
 
       <footer className="mt-24 bg-navy text-navy-foreground">
         <div className="container-site grid gap-10 py-14 md:grid-cols-3">
           <div>
-            <Logo className="!border-navy-foreground [&>span]:!text-navy-foreground [&>span:last-child]:!text-primary" />
+            <Logo />
             <p className="mt-5 max-w-xs text-sm opacity-70">
               Genuine, aftermarket and reconditioned automotive parts. Trading from Dubai since
               1994.
@@ -116,26 +122,31 @@ export function SiteLayout({ children }: { children: ReactNode }) {
         </div>
       </footer>
 
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 sm:flex-row">
-        <a
+      <motion.div initial={false} animate={{ y: 0 }} className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 sm:flex-row">
+        <motion.div whileHover={reduced ? undefined : { y: -4 }} whileTap={reduced ? undefined : { scale: 0.97 }}>
+        <Button asChild className="h-auto rounded-none p-0"><a
           href={PHONE_HREF}
           className="inline-flex items-center gap-2 bg-navy px-4 py-3 text-xs font-semibold uppercase tracking-wider text-navy-foreground shadow-lg"
         >
           <Phone size={16} /> Call us
-        </a>
+        </a></Button>
+        </motion.div>
+        <motion.div whileHover={reduced ? undefined : { y: -4 }} whileTap={reduced ? undefined : { scale: 0.97 }}>
+        <Button asChild className="h-auto rounded-none p-0"><a
         <a
           href={WHATSAPP_1.href}
           className="inline-flex items-center gap-2 bg-whatsapp px-4 py-3 text-xs font-semibold uppercase tracking-wider text-whatsapp-foreground shadow-lg"
         >
           <MessageCircle size={16} /> WhatsApp us
-        </a>
+        </a></Button>
+        </motion.div>
         <a
           href={WHATSAPP_2.href}
           className="hidden items-center gap-2 bg-whatsapp px-4 py-3 text-xs font-semibold uppercase tracking-wider text-whatsapp-foreground shadow-lg lg:inline-flex"
         >
           <MessageCircle size={16} /> {WHATSAPP_2.label}
         </a>
-      </div>
+      </motion.div>
     </div>
   );
 }
