@@ -6,6 +6,8 @@ import { branches, pad } from "@/lib/site-data";
 export const Route = createFileRoute("/branches")({
   head: () => ({
     meta: [
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
       { title: "Branches in Dubai & Sharjah | Al Doha General Trading" },
       {
         name: "description",

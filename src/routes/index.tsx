@@ -4,10 +4,15 @@ import hero from "@/assets/hero.jpg";
 import trade from "@/assets/trade.jpg";
 import { SiteLayout } from "@/components/site/SiteLayout";
 import { brands, pad, PHONE_HREF, products } from "@/lib/site-data";
+import { CountUp } from "@/components/react-bits/CountUp";
+import { Button } from "@/components/ui/button";
+import { motion, useReducedMotion } from "framer-motion";
 
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
       { title: "Al Doha General Trading | The Right Part. The Right Fit." },
       {
         name: "description",
@@ -32,6 +37,7 @@ const stats = [
 ];
 
 function Index() {
+  const reduced = useReducedMotion();
   return (
     <SiteLayout>
       <section className="relative isolate overflow-hidden bg-navy text-navy-foreground">
@@ -71,7 +77,7 @@ function Index() {
         <div className="container-site grid grid-cols-2 md:grid-cols-4">
           {stats.map(([n, l]) => (
             <div key={l} className="border-l border-primary-foreground/30 px-6 py-8 first:border-l-0 md:first:border-l">
-              <p className="font-display text-5xl font-semibold">{n}</p>
+              <p className="font-display text-5xl font-semibold"><CountUp to={parseInt(n)} suffix={n.replace(/\d/g, "")} digits={n === "05" ? 2 : 1} /></p>
               <p className="mt-2 text-xs uppercase tracking-[0.12em] opacity-90">{l}</p>
             </div>
           ))}
@@ -126,7 +132,7 @@ function Index() {
           </h2>
           <ul className="mt-12 grid gap-px border border-border bg-border md:grid-cols-2">
             {products.slice(0, 6).map((p, i) => (
-              <li key={p}>
+              <motion.li key={p} whileHover={reduced ? undefined : { x: 4 }} transition={{ duration: 0.2 }}>
                 <Link
                   to="/products"
                   className="group flex items-center gap-5 bg-background px-6 py-6 transition-colors hover:bg-navy hover:text-navy-foreground"
@@ -135,12 +141,14 @@ function Index() {
                   <span className="flex-1 text-lg font-medium">{p}</span>
                   <ArrowUpRight size={18} className="opacity-40 group-hover:opacity-100" />
                 </Link>
-              </li>
+              </motion.li>
             ))}
           </ul>
-          <Link to="/products" className="btn-brand mt-10">
+           <motion.div className="mt-10 inline-block" whileHover={reduced ? undefined : { y: -3 }} whileTap={reduced ? undefined : { scale: 0.97 }}>
+           <Button asChild className="h-auto rounded-none p-0"><Link to="/products" className="btn-brand">
             View products <ArrowUpRight size={14} />
-          </Link>
+           </Link></Button>
+           </motion.div>
         </div>
       </section>
 

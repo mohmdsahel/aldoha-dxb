@@ -7,6 +7,8 @@ import { EMAIL, PHONE, PHONE_HREF, WHATSAPP_1, WHATSAPP_2 } from "@/lib/site-dat
 export const Route = createFileRoute("/contact")({
   head: () => ({
     meta: [
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary_large_image" },
       { title: "Contact Al Doha General Trading | Call, WhatsApp, Enquire" },
       {
         name: "description",
