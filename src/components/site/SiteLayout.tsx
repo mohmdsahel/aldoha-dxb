@@ -133,7 +133,6 @@ export function SiteLayout({ children }: { children: ReactNode }) {
         </motion.div>
         <motion.div whileHover={reduced ? undefined : { y: -4 }} whileTap={reduced ? undefined : { scale: 0.97 }}>
         <Button asChild className="h-auto rounded-none p-0"><a
-        <a
           href={WHATSAPP_1.href}
           className="inline-flex items-center gap-2 bg-whatsapp px-4 py-3 text-xs font-semibold uppercase tracking-wider text-whatsapp-foreground shadow-lg"
         >
