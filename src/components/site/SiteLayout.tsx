@@ -123,7 +123,7 @@ export function SiteLayout({ children }: { children: ReactNode }) {
       </footer>
 
       <motion.div initial={false} animate={{ y: 0 }} className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 sm:flex-row">
-        <motion.div whileHover={reduced ? undefined : { y: -4 }} whileTap={reduced ? undefined : { scale: 0.97 }}>
+        <motion.div {...(reduced ? {} : { whileHover: { y: -4 }, whileTap: { scale: 0.97 } })}>
         <Button asChild className="h-auto rounded-none p-0"><a
           href={PHONE_HREF}
           className="inline-flex items-center gap-2 bg-navy px-4 py-3 text-xs font-semibold uppercase tracking-wider text-navy-foreground shadow-lg"
@@ -131,7 +131,7 @@ export function SiteLayout({ children }: { children: ReactNode }) {
           <Phone size={16} /> Call us
         </a></Button>
         </motion.div>
-        <motion.div whileHover={reduced ? undefined : { y: -4 }} whileTap={reduced ? undefined : { scale: 0.97 }}>
+        <motion.div {...(reduced ? {} : { whileHover: { y: -4 }, whileTap: { scale: 0.97 } })}>
         <Button asChild className="h-auto rounded-none p-0"><a
           href={WHATSAPP_1.href}
           className="inline-flex items-center gap-2 bg-whatsapp px-4 py-3 text-xs font-semibold uppercase tracking-wider text-whatsapp-foreground shadow-lg"
