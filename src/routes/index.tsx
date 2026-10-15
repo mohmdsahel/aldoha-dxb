@@ -13,16 +13,16 @@ export const Route = createFileRoute("/")({
     meta: [
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },
-      { title: "Al Doha General Trading | The Right Part. The Right Fit." },
+      { title: "Al Doha General Trading | 4x4 Accessories & Automotive Styling" },
       {
         name: "description",
         content:
-          "Trusted UAE distributor, wholesaler and dealer of genuine, aftermarket and reconditioned automotive parts. Trading from Dubai since 1994.",
+          "UAE partner for 4x4 accessories, off-road styling, automotive lighting and car electronics. Serving SUVs, pickups and passenger cars from Dubai since 1994.",
       },
-      { property: "og:title", content: "Al Doha General Trading | The Right Part. The Right Fit." },
+      { property: "og:title", content: "Al Doha General Trading | 4x4 Accessories & Automotive Styling" },
       {
         property: "og:description",
-        content: "Genuine, Tijari and reconditioned automotive parts across the UAE since 1994.",
+        content: "4x4 accessories, off-road styling and automotive lighting from Dubai since 1994.",
       },
     ],
   }),
@@ -32,8 +32,8 @@ export const Route = createFileRoute("/")({
 const stats = [
   ["30+", "Years of trade expertise"],
   ["05", "Active UAE locations"],
-  ["12+", "Vehicle brand families"],
-  ["360°", "Parts & accessories supply"],
+  ["05", "Vehicle brand families"],
+  ["360°", "Accessories & solutions"],
 ] as const;
 
 function Index() {
@@ -51,7 +51,7 @@ function Index() {
         <div className="absolute inset-0 -z-10 bg-gradient-to-r from-navy via-navy/70 to-transparent" />
         <div className="container-site py-24 md:py-40">
           <p className="text-xs font-semibold uppercase tracking-[0.2em]">
-            Trading since 1994 · Dubai, UAE
+            4x4 accessories · automotive styling · Dubai, UAE since 1994
           </p>
           <h1 className="mt-6 text-6xl font-semibold md:text-9xl">
             The right part.
@@ -59,8 +59,8 @@ function Index() {
             <span className="text-primary">The right fit.</span>
           </h1>
           <p className="mt-8 max-w-lg text-lg font-light opacity-90">
-            Al Doha General Trading is a trusted UAE distributor, wholesaler and dealer of genuine,
-            aftermarket and reconditioned automotive parts.
+            Your partner in 4x4 accessories and automotive solutions for SUVs, off-road vehicles,
+            pickups and passenger cars.
           </p>
           <div className="mt-10 flex flex-wrap items-center gap-8">
             <Link to="/products" className="btn-brand">
@@ -105,13 +105,14 @@ function Index() {
           </h2>
           <p className="mt-6 text-lg text-muted-foreground">
             From the heart of Deira to workshops and markets across the region, we keep automotive
-            businesses moving with dependable parts and responsive service.
+            businesses moving with 4x4 accessories, lighting and styling products — backed by
+            responsive service.
           </p>
           <ul className="mt-8 space-y-3">
             {[
-              "Genuine, Tijari and reconditioned options",
-              "Trade-ready distribution across the UAE",
-              "Fast answers from people who know parts",
+              "Lighting, styling, interior and electronics ranges",
+              "Vehicle-specific selection for popular makes",
+              "Fast answers from people who know accessories",
             ].map((t) => (
               <li key={t} className="flex items-center gap-3">
                 <Check size={18} className="text-primary" /> {t}
@@ -128,7 +129,7 @@ function Index() {
         <div className="container-site">
           <p className="eyebrow">02 / What we supply</p>
           <h2 className="mt-4 text-5xl font-semibold text-navy md:text-6xl">
-            Parts that keep <span className="text-primary">business moving.</span>
+            Accessories that keep <span className="text-primary">business moving.</span>
           </h2>
           <ul className="mt-12 grid gap-px border border-border bg-border md:grid-cols-2">
             {products.slice(0, 6).map((p, i) => (
@@ -177,7 +178,7 @@ function Index() {
         <div className="container-site flex flex-wrap items-center justify-between gap-8">
           <div>
             <p className="eyebrow">04 / Direct trade support</p>
-            <h2 className="mt-4 text-5xl font-semibold md:text-6xl">Need a part today?</h2>
+            <h2 className="mt-4 text-5xl font-semibold md:text-6xl">Need accessories today?</h2>
             <p className="mt-4 max-w-md opacity-80">
               Talk to our team directly for availability, fitment and trade enquiries.
             </p>
