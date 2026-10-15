@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
-import { Mail, MessageCircle, Phone } from "lucide-react";
+import { Globe, Mail, MessageCircle, Phone } from "lucide-react";
 import { PageHeader, SiteLayout } from "@/components/site/SiteLayout";
-import { EMAIL, PHONE, PHONE_HREF, WHATSAPP_1, WHATSAPP_2 } from "@/lib/site-data";
+import { EMAIL, PHONE, PHONE_HREF, SHOP_PHONE, SHOP_PHONE_HREF, WEBSITE, WHATSAPP_1, WHATSAPP_2 } from "@/lib/site-data";
 
 export const Route = createFileRoute("/contact")({
   head: () => ({
@@ -13,7 +13,7 @@ export const Route = createFileRoute("/contact")({
       {
         name: "description",
         content:
-          "Call +971 4 271 1444, WhatsApp or send a trade parts enquiry to Al Doha General Trading in Dubai.",
+          "Call +971 4 271 1444, WhatsApp or send a trade accessories enquiry to Al Doha General Trading in Deira, Dubai.",
       },
       { property: "og:title", content: "Contact Al Doha General Trading" },
       {
@@ -26,10 +26,12 @@ export const Route = createFileRoute("/contact")({
 });
 
 const lines = [
-  { icon: Phone, label: "Main telephone", value: PHONE, href: PHONE_HREF },
+  { icon: Phone, label: "Office telephone", value: PHONE, href: PHONE_HREF },
+  { icon: Phone, label: "Shop telephone", value: SHOP_PHONE, href: SHOP_PHONE_HREF },
   { icon: MessageCircle, label: "WhatsApp support", value: WHATSAPP_1.label, href: WHATSAPP_1.href },
   { icon: MessageCircle, label: "WhatsApp support", value: WHATSAPP_2.label, href: WHATSAPP_2.href },
   { icon: Mail, label: "Email", value: EMAIL, href: `mailto:${EMAIL}` },
+  { icon: Globe, label: "Website", value: WEBSITE, href: `https://${WEBSITE}` },
 ];
 
 const field =
@@ -76,7 +78,7 @@ function Contact() {
           <p className="font-semibold">P.O. Box 25087, Dubai, UAE</p>
         </div>
         <form onSubmit={submit} className="space-y-4 bg-secondary p-8">
-          <p className="eyebrow">B2B parts enquiry</p>
+          <p className="eyebrow">B2B accessories enquiry</p>
           <h3 className="text-4xl font-semibold text-navy">What can we help you find?</h3>
           <input
             required
@@ -96,7 +98,7 @@ function Contact() {
             required
             rows={4}
             className={field}
-            placeholder="Vehicle & part"
+            placeholder="Vehicle & accessories needed"
             value={form.part}
             onChange={(e) => setForm({ ...form, part: e.target.value })}
           />
