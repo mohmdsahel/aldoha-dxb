@@ -78,11 +78,11 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     meta: [
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
-      { title: "Al Doha General Trading | Automotive Spare Parts, Dubai" },
+      { title: "Al Doha General Trading | 4x4 Accessories & Automotive Styling, Dubai" },
       {
         name: "description",
         content:
-          "UAE distributor of genuine, Tijari and reconditioned automotive parts. Trading from Dubai since 1994.",
+          "Your partner in 4x4 accessories, automotive styling and car accessories. Trading from Dubai since 1994.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

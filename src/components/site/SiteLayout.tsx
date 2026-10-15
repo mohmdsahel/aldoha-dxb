@@ -5,7 +5,7 @@ import { Logo } from "./Logo";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { ScrollAnimations } from "./ScrollAnimations";
-import { EMAIL, PHONE, PHONE_HREF, WHATSAPP_1, WHATSAPP_2 } from "@/lib/site-data";
+import { EMAIL, PHONE, PHONE_HREF, SHOP_PHONE, SHOP_PHONE_HREF, WHATSAPP_1, WHATSAPP_2 } from "@/lib/site-data";
 
 const nav = [
   { to: "/about", label: "About" },
@@ -22,7 +22,7 @@ export function SiteLayout({ children }: { children: ReactNode }) {
     <div className="min-h-screen bg-background text-foreground">
       <div className="bg-navy text-navy-foreground">
         <div className="container-site flex items-center justify-between py-2 text-[0.65rem] font-semibold uppercase tracking-[0.15em]">
-          <span className="hidden opacity-70 sm:block">UAE's automotive parts network</span>
+          <span className="hidden opacity-70 sm:block">UAE's 4x4 accessories & styling network</span>
           <div className="flex items-center gap-4 sm:gap-5">
             <a href={PHONE_HREF} className="hover:text-primary">
               {PHONE}
@@ -88,8 +88,8 @@ export function SiteLayout({ children }: { children: ReactNode }) {
           <div>
             <Logo />
             <p className="mt-5 max-w-xs text-sm opacity-70">
-              Genuine, aftermarket and reconditioned automotive parts. Trading from Dubai since
-              1994.
+              Your partner in 4x4 accessories, automotive styling and car accessories. Trading from
+              Dubai since 1994.
             </p>
           </div>
           <div className="text-sm">
@@ -109,6 +109,9 @@ export function SiteLayout({ children }: { children: ReactNode }) {
             <ul className="space-y-2 opacity-80">
               <li>
                 <a href={PHONE_HREF}>{PHONE}</a>
+              </li>
+              <li>
+                <a href={SHOP_PHONE_HREF}>{SHOP_PHONE}</a>
               </li>
               <li>
                 <a href={`mailto:${EMAIL}`}>{EMAIL}</a>
