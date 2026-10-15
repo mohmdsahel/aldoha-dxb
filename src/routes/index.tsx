@@ -34,7 +34,7 @@ const stats = [
   ["05", "Active UAE locations"],
   ["12+", "Vehicle brand families"],
   ["360°", "Parts & accessories supply"],
-];
+] as const;
 
 function Index() {
   const reduced = useReducedMotion();
@@ -132,7 +132,7 @@ function Index() {
           </h2>
           <ul className="mt-12 grid gap-px border border-border bg-border md:grid-cols-2">
             {products.slice(0, 6).map((p, i) => (
-              <motion.li key={p} whileHover={reduced ? undefined : { x: 4 }} transition={{ duration: 0.2 }}>
+              <motion.li key={p} {...(reduced ? {} : { whileHover: { x: 4 } })} transition={{ duration: 0.2 }}>
                 <Link
                   to="/products"
                   className="group flex items-center gap-5 bg-background px-6 py-6 transition-colors hover:bg-navy hover:text-navy-foreground"
@@ -144,7 +144,7 @@ function Index() {
               </motion.li>
             ))}
           </ul>
-           <motion.div className="mt-10 inline-block" whileHover={reduced ? undefined : { y: -3 }} whileTap={reduced ? undefined : { scale: 0.97 }}>
+           <motion.div className="mt-10 inline-block" {...(reduced ? {} : { whileHover: { y: -3 }, whileTap: { scale: 0.97 } })}>
            <Button asChild className="h-auto rounded-none p-0"><Link to="/products" className="btn-brand">
             View products <ArrowUpRight size={14} />
            </Link></Button>
