@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowUpRight, ChevronRight, Check } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Check, Phone, Clock, Truck } from "lucide-react";
 import hero from "@/assets/hero.jpg";
 import trade from "@/assets/trade.jpg";
+import heroVideo from "@/assets/hero-4x4.mp4";
 import { SiteLayout } from "@/components/site/SiteLayout";
 import { brands, pad, PHONE_HREF, products } from "@/lib/site-data";
 import { CountUp } from "@/components/react-bits/CountUp";
@@ -32,7 +33,7 @@ export const Route = createFileRoute("/")({
 const stats = [
   ["30+", "Years of trade expertise"],
   ["05", "Active UAE locations"],
-  ["05", "Vehicle brand families"],
+  ["08", "Vehicle brand families"],
   ["360°", "Accessories & solutions"],
 ] as const;
 
@@ -40,16 +41,36 @@ function Index() {
   const reduced = useReducedMotion();
   return (
     <SiteLayout>
-      <section className="relative isolate overflow-hidden bg-navy text-navy-foreground">
-        <img
-          src={hero}
-          alt="White sports car at dusk with the Dubai skyline behind"
-          width={1920}
-          height={1088}
-          className="absolute inset-0 -z-10 h-full w-full object-cover opacity-60"
-        />
-        <div className="absolute inset-0 -z-10 bg-gradient-to-r from-navy via-navy/70 to-transparent" />
-        <div className="container-site py-24 md:py-40">
+      
+<section className="relative isolate overflow-hidden bg-navy text-navy-foreground">
+  {/* Background Video */}
+          {reduced ? (
+          <img
+            src={hero}
+            alt="Al Doha 4x4 accessories and automotive styling"
+            width={1920}
+            height={1088}
+            className="absolute inset-0 -z-10 h-full w-full object-cover opacity-60"
+          />
+        ) : (
+          <video
+            autoPlay
+            loop
+            muted
+            playsInline
+            poster={hero}
+            className="absolute inset-0 -z-10 h-full w-full object-cover opacity-40"
+          >
+            <source src={heroVideo} type="video/mp4" />
+          </video>
+        )}
+
+
+  {/* Contrast gradient overlay */}
+  <div className="absolute inset-0 -z-10 bg-gradient-to-r from-navy via-navy/80 to-navy/40" />
+
+  {/* Hero Content remains identical */}
+  <div className="container-site py-24 md:py-25">
           <p className="text-xs font-semibold uppercase tracking-[0.2em]">
             4x4 accessories · automotive styling · Dubai, UAE since 1994
           </p>
@@ -88,15 +109,13 @@ function Index() {
         <div className="relative">
           <img
             src={trade}
-            alt="Trade counter with engine block and gearbox"
-            width={1024}
-            height={1280}
+            alt="deira"
+            width={711}
+            height={682}
             loading="lazy"
-            className="aspect-[4/5] w-full object-cover"
+            className=" w-full object-cover"
           />
-          <span className="absolute bottom-4 left-4 bg-navy px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.15em] text-navy-foreground">
-            Deira · Dubai
-          </span>
+          
         </div>
         <div>
           <p className="eyebrow">01 / Our advantage</p>
@@ -109,15 +128,22 @@ function Index() {
             responsive service.
           </p>
           <ul className="mt-8 space-y-3">
-            {[
-              "Lighting, styling, interior and electronics ranges",
-              "Vehicle-specific selection for popular makes",
-              "Fast answers from people who know accessories",
-            ].map((t) => (
-              <li key={t} className="flex items-center gap-3">
-                <Check size={18} className="text-primary" /> {t}
+
+              <li  className="flex items-center gap-3">
+              <Clock size={18} className="text-primary" />
+              Fast answers from people who know accessories
               </li>
-            ))}
+
+              <li  className="flex items-center gap-3">
+              <Check size={18} className="text-primary" />
+              Vehicle-specific selection for popular makes
+              </li>
+
+              <li  className="flex items-center gap-3">
+              <Truck size={18} className="text-primary" />
+              Trade-ready distribution across the UAE
+               </li>
+               
           </ul>
           <Link to="/about" className="btn-ghost mt-10">
             About <ChevronRight size={14} />
@@ -174,21 +200,24 @@ function Index() {
         </ul>
       </section>
 
-      <section className="bg-navy py-20 text-navy-foreground">
+      <section className="bg-primary py-20 text-navy-foreground">
         <div className="container-site flex flex-wrap items-center justify-between gap-8">
           <div>
             <p className="eyebrow">04 / Direct trade support</p>
             <h2 className="mt-4 text-5xl font-semibold md:text-6xl">Need accessories today?</h2>
-            <p className="mt-4 max-w-md opacity-80">
+            <p className="mt-4 max-w-max opacity-80">
               Talk to our team directly for availability, fitment and trade enquiries.
             </p>
           </div>
-          <div className="flex flex-wrap gap-4">
-            <a href={PHONE_HREF} className="btn-brand">
+          <div className="flex flex-wrap gap-4  p-6  md:gap-6">
+            <a href={PHONE_HREF} className="btn-brand bg-amber-50 text-black hover:bg-navy hover:text-navy-foreground shadow-lg">
+              <Phone size={16} />
               Call us
             </a>
-            <Link to="/contact" className="btn-ghost border border-navy-foreground/40 px-6 py-3.5">
+            <Link to="/contact" className="btn-brand border border-navy-foreground/40 px-6 py-3.5 shadow-lg ">
               Send enquiry
+              <ArrowUpRight size={16} />
+
             </Link>
           </div>
         </div>

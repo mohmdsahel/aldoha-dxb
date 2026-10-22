@@ -72,7 +72,7 @@
   --primary: oklch(0.58 0.23 27);
   --primary-foreground: oklch(0.99 0 0);
   --secondary: oklch(0.955 0.005 90);
-  --secondary-foreground: oklch(0.22 0.07 265);
+  --secondary-foreground: oklch(18.966% 0.05509 264.167);
   --muted: oklch(0.955 0.005 90);
   --muted-foreground: oklch(0.5 0.03 265);
   --accent: oklch(0.58 0.23 27);
@@ -86,8 +86,10 @@
   --navy-foreground: oklch(0.97 0.005 90);
   --whatsapp: oklch(0.62 0.17 150);
   --whatsapp-foreground: oklch(0.99 0 0);
-  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --font-display: "Barlow Condensed", "Arial Narrow",  sans-serif;
   --font-body: "Outfit", system-ui, sans-serif;
+  
+  
 }
 
 @theme inline {

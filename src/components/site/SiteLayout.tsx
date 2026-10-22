@@ -6,6 +6,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { ScrollAnimations } from "./ScrollAnimations";
 import { EMAIL, PHONE, PHONE_HREF, SHOP_PHONE, SHOP_PHONE_HREF, WHATSAPP_1, WHATSAPP_2 } from "@/lib/site-data";
+import { Logofill } from "./Logofill";
 
 const nav = [
   { to: "/about", label: "About" },
@@ -35,8 +36,8 @@ export function SiteLayout({ children }: { children: ReactNode }) {
         </div>
       </div>
 
-      <header className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur">
-        <div className="container-site flex items-center justify-between py-3">
+      <header className="sticky top-0 z-40 border-b border-border bg-background/70 backdrop-blur">
+        <div className="container-site flex items-center justify-between py-2">
           <Link to="/" aria-label="Al Doha General Trading home" onClick={() => setOpen(false)}>
             <Logo />
           </Link>
@@ -83,10 +84,11 @@ export function SiteLayout({ children }: { children: ReactNode }) {
 
       <ScrollAnimations>{children}</ScrollAnimations>
 
-      <footer className="mt-24 bg-navy text-navy-foreground">
+      <footer className=" bg-secondary-foreground text-navy-foreground">
         <div className="container-site grid gap-10 py-14 md:grid-cols-3">
           <div>
-            <Logo />
+            <Logofill
+             />
             <p className="mt-5 max-w-xs text-sm opacity-70">
               Your partner in 4x4 accessories, automotive styling and car accessories. Trading from
               Dubai since 1994.
@@ -129,7 +131,7 @@ export function SiteLayout({ children }: { children: ReactNode }) {
         <motion.div {...(reduced ? {} : { whileHover: { y: -4 }, whileTap: { scale: 0.97 } })}>
         <Button asChild className="h-auto rounded-none p-0"><a
           href={PHONE_HREF}
-          className="inline-flex items-center gap-2 bg-navy px-4 py-3 text-xs font-semibold uppercase tracking-wider text-navy-foreground shadow-lg"
+          className="inline-flex items-center gap-2 bg-secondary-foreground opacity-90 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-whatsapp-foreground shadow-lg"
         >
           <Phone size={16} /> Call us
         </a></Button>
@@ -137,17 +139,12 @@ export function SiteLayout({ children }: { children: ReactNode }) {
         <motion.div {...(reduced ? {} : { whileHover: { y: -4 }, whileTap: { scale: 0.97 } })}>
         <Button asChild className="h-auto rounded-none p-0"><a
           href={WHATSAPP_1.href}
-          className="inline-flex items-center gap-2 bg-whatsapp px-4 py-3 text-xs font-semibold uppercase tracking-wider text-whatsapp-foreground shadow-lg"
+          className="inline-flex items-center gap-2 bg-whatsapp opacity-90 px-4 py-3 text-xs font-semibold uppercase tracking-wider text-whatsapp-foreground shadow-lg"
         >
           <MessageCircle size={16} /> WhatsApp us
         </a></Button>
         </motion.div>
-        <a
-          href={WHATSAPP_2.href}
-          className="hidden items-center gap-2 bg-whatsapp px-4 py-3 text-xs font-semibold uppercase tracking-wider text-whatsapp-foreground shadow-lg lg:inline-flex"
-        >
-          <MessageCircle size={16} /> {WHATSAPP_2.label}
-        </a>
+        
       </motion.div>
     </div>
   );
