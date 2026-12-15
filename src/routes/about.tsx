@@ -1,7 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import parts from "@/assets/parts.jpg";
 import { PageHeader, SiteLayout } from "@/components/site/SiteLayout";
-import { leadership, services } from "@/lib/site-data";
+import { AnimatedGrid, Aurora } from "@/components/react-bits/Aurora";
+import { leadership, pageBanners, services } from "@/lib/site-data";
 
 export const Route = createFileRoute("/about")({
   head: () => ({
@@ -26,26 +27,40 @@ export const Route = createFileRoute("/about")({
 
 const principles = [
   ["Trade-first thinking", "We speak the language of retailers, workshops and trading companies."],
-  ["Range with purpose", "A wide accessory mix, organised around the makes and models that matter."],
+  [
+    "Range with purpose",
+    "A wide accessory mix, organised around the makes and models that matter.",
+  ],
   ["Straight answers", "Clear availability, practical alternatives and responsive support."],
 ];
 
 function About() {
   return (
     <SiteLayout>
-      <PageHeader eyebrow="About Al Doha / 01" title="Built on experience. Focused on 4x4.">
+      <PageHeader
+        eyebrow="About Al Doha / 01"
+        title="Built on experience. Focused on 4x4."
+        image={pageBanners.about}
+        imageAlt="Al Doha automotive accessories and parts warehouse in Dubai"
+      >
         Al Doha General Trading is an established automotive trading company based in Dubai, United
         Arab Emirates, serving the automotive market since 1994.
       </PageHeader>
       <section className="container-site grid items-center gap-14 py-20 md:grid-cols-2">
-        <img
-          src={parts}
-          alt="4x4 accessories, lighting and styling products on a trade counter"
-          width={1600}
-          height={912}
-          loading="lazy"
-          className="w-full object-cover"
-        />
+        <div className="relative">
+          <span
+            className="absolute -bottom-5 -right-5 h-full w-full border-2 border-primary/50"
+            aria-hidden="true"
+          />
+          <img
+            src={parts}
+            alt="4x4 accessories, lighting and styling products on a trade counter"
+            width={1600}
+            height={912}
+            loading="lazy"
+            className="relative w-full object-cover"
+          />
+        </div>
         <div>
           <p className="eyebrow">Your partner in 4x4 accessories</p>
           <h2 className="mt-4 text-5xl font-semibold text-navy">
@@ -66,7 +81,9 @@ function About() {
           <p className="text-xs uppercase tracking-[0.15em]">Established in Dubai</p>
         </div>
       </section>
-      <section className="bg-secondary py-20">
+      <section className="relative isolate overflow-hidden bg-secondary py-20">
+        <AnimatedGrid className="-z-10" />
+        <Aurora tone="light" className="-z-10" />
         <div className="container-site">
           <p className="eyebrow">Our services</p>
           <h2 className="mt-4 text-5xl font-semibold text-navy md:text-6xl">
@@ -74,7 +91,7 @@ function About() {
           </h2>
           <div className="mt-8 grid gap-px border border-border bg-border md:grid-cols-3">
             {services.map(([t, d], i) => (
-              <div key={t} className="bg-background p-8">
+              <div key={t} className="cell-hover bg-background p-8">
                 <span className="index-num text-lg">0{i + 1}</span>
                 <h3 className="mt-3 text-2xl font-semibold text-navy">{t}</h3>
                 <p className="mt-3 text-muted-foreground">{d}</p>
@@ -90,7 +107,7 @@ function About() {
         </h2>
         <div className="mt-10 grid gap-px border border-border bg-border md:grid-cols-2">
           {leadership.map((person) => (
-            <figure key={person.name} className="bg-background p-8 md:p-10">
+            <figure key={person.name} className="cell-hover bg-background p-8 md:p-10">
               <span className="flex h-14 w-14 items-center justify-center rounded-full bg-navy font-display text-lg font-semibold text-navy-foreground">
                 {person.initials}
               </span>
@@ -109,12 +126,14 @@ function About() {
           ))}
         </div>
       </section>
-      <section className="bg-secondary py-20">
+      <section className="relative isolate overflow-hidden bg-secondary py-20">
+        <AnimatedGrid className="-z-10" />
+        <Aurora tone="light" className="-z-10" />
         <div className="container-site">
           <p className="eyebrow">How we work</p>
           <div className="mt-8 grid gap-px border border-border bg-border md:grid-cols-3">
             {principles.map(([t, d], i) => (
-              <div key={t} className="bg-background p-8">
+              <div key={t} className="cell-hover bg-background p-8">
                 <span className="index-num text-lg">0{i + 1}</span>
                 <h3 className="mt-3 text-3xl font-semibold text-navy">{t}</h3>
                 <p className="mt-3 text-muted-foreground">{d}</p>

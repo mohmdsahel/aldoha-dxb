@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { MapPin } from "lucide-react";
 import { PageHeader, SiteLayout } from "@/components/site/SiteLayout";
-import { branches, pad } from "@/lib/site-data";
+import { branches, pad, pageBanners } from "@/lib/site-data";
 
 export const Route = createFileRoute("/branches")({
   head: () => ({
@@ -27,14 +27,19 @@ export const Route = createFileRoute("/branches")({
 function Branches() {
   return (
     <SiteLayout>
-      <PageHeader eyebrow="Branches / 04" title="Close to your market.">
+      <PageHeader
+        eyebrow="Branches / 04"
+        title="Close to your market."
+        image={pageBanners.branches}
+        imageAlt="Automotive shops in Deira, Dubai"
+      >
         Our trade counters are positioned across the UAE's key automotive markets in Dubai and
         Sharjah.
       </PageHeader>
       <section className="container-site py-20">
         <div className="grid gap-px border border-border bg-border md:grid-cols-2">
           {branches.map((b, i) => (
-            <article key={b.name} className="bg-background p-8">
+            <article key={b.name} className="cell-hover bg-background p-8">
               <div className="flex items-center justify-between">
                 <span className="index-num text-lg">{pad(i + 1)}</span>
                 <MapPin size={18} className="text-primary" />

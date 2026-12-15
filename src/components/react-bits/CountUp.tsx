@@ -4,7 +4,15 @@
 import { useInView, useMotionValue, useReducedMotion, useSpring } from "motion/react";
 import { useEffect, useRef } from "react";
 
-export function CountUp({ to, suffix = "", digits = 1 }: { to: number; suffix?: string; digits?: number }) {
+export function CountUp({
+  to,
+  suffix = "",
+  digits = 1,
+}: {
+  to: number;
+  suffix?: string;
+  digits?: number;
+}) {
   const ref = useRef<HTMLSpanElement>(null);
   const value = useMotionValue(0);
   const spring = useSpring(value, { damping: 40, stiffness: 70 });
@@ -16,9 +24,16 @@ export function CountUp({ to, suffix = "", digits = 1 }: { to: number; suffix?: 
     if (reduced || !visible) return;
     value.set(to);
     return spring.on("change", (latest) => {
-      if (ref.current) ref.current.textContent = `${Math.round(latest).toString().padStart(digits, "0")}${suffix}`;
+      if (ref.current)
+        ref.current.textContent = `${Math.round(latest).toString().padStart(digits, "0")}${suffix}`;
     });
   }, [visible, reduced, value, spring, to, digits, suffix]);
 
-  return <span className="inline-block min-w-[3ch] tabular-nums" aria-label={format(to)}><span ref={ref} aria-hidden="true">{format(to)}</span></span>;
+  return (
+    <span className="inline-block min-w-[3ch] tabular-nums" aria-label={format(to)}>
+      <span ref={ref} aria-hidden="true">
+        {format(to)}
+      </span>
+    </span>
+  );
 }

@@ -16,6 +16,14 @@ dist-ssr
 .nitro
 *.local
 
+# Local order database (SQLite)
+data/
+
+# Local secrets (Stripe key, Focus6 credentials)
+.env
+.env.*
+!.env.example
+
 # Wrangler / Cloudflare
 .wrangler/
 .dev.vars

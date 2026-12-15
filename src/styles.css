@@ -65,13 +65,13 @@
   --radius: 0rem;
   --background: oklch(0.985 0.003 90);
   --foreground: oklch(0.22 0.07 265);
-  --card: oklch(1 0 0);
+  --card: oklch(100% 0.00011 271.152);
   --card-foreground: oklch(0.22 0.07 265);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.22 0.07 265);
   --primary: oklch(0.58 0.23 27);
   --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.955 0.005 90);
+  --secondary: oklch(18.656% 0.0829 270.307 / 0.245);
   --secondary-foreground: oklch(18.966% 0.05509 264.167);
   --muted: oklch(0.955 0.005 90);
   --muted-foreground: oklch(0.5 0.03 265);
@@ -86,10 +86,8 @@
   --navy-foreground: oklch(0.97 0.005 90);
   --whatsapp: oklch(0.62 0.17 150);
   --whatsapp-foreground: oklch(0.99 0 0);
-  --font-display: "Barlow Condensed", "Arial Narrow",  sans-serif;
+  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
   --font-body: "Outfit", system-ui, sans-serif;
-  
-  
 }
 
 @theme inline {
@@ -111,7 +109,9 @@
     font-family: var(--font-body);
   }
 
-  h1, h2, h3 {
+  h1,
+  h2,
+  h3 {
     font-family: var(--font-display);
     text-transform: uppercase;
     line-height: 0.95;
@@ -120,7 +120,9 @@
 }
 
 @layer components {
-  .font-display { font-family: var(--font-display); }
+  .font-display {
+    font-family: var(--font-display);
+  }
   .eyebrow {
     font-size: 0.75rem;
     font-weight: 600;
@@ -139,9 +141,13 @@
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-    transition: background 0.2s, transform 0.2s;
+    transition:
+      background 0.2s,
+      transform 0.2s;
   }
-  .btn-brand:hover { background: color-mix(in oklab, var(--primary) 85%, black); }
+  .btn-brand:hover {
+    background: color-mix(in oklab, var(--primary) 85%, black);
+  }
   .btn-ghost {
     display: inline-flex;
     align-items: center;
@@ -151,7 +157,257 @@
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
-  .btn-ghost:hover { color: var(--primary); }
-  .container-site { max-width: 74rem; margin-inline: auto; padding-inline: 1.25rem; }
-  .index-num { font-family: var(--font-display); font-weight: 600; color: var(--primary); }
+  .btn-ghost:hover {
+    color: var(--primary);
+  }
+  .container-site {
+    max-width: 74rem;
+    margin-inline: auto;
+    padding-inline: 1.25rem;
+  }
+  .index-num {
+    font-family: var(--font-display);
+    font-weight: 600;
+    color: var(--primary);
+  }
+}
+
+/*
+ * Motion & decoration.
+ *
+ * All entrance/ambience animation is CSS-driven so it still plays when scripts
+ * are slow and the content stays readable, and everything is switched off for
+ * prefers-reduced-motion. Scroll-triggered reveals stay in
+ * components/site/ScrollAnimations.tsx so all pages share one behaviour.
+ */
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 1.05em, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes marquee {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes kenburns {
+  from {
+    transform: scale(1.12);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+@keyframes drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -20px, 0) scale(1.08);
+  }
+}
+
+/* Slow, non-repeating-feeling wander for the aurora blobs. */
+@keyframes aurora {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.55;
+  }
+  33% {
+    transform: translate3d(7%, -5%, 0) scale(1.18);
+    opacity: 1;
+  }
+  66% {
+    transform: translate3d(-6%, 6%, 0) scale(1.04);
+    opacity: 0.7;
+  }
+}
+
+@keyframes grid-pan {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 3rem 3rem;
+  }
+}
+
+@layer components {
+  /* Entrance helpers — pair with an inline animation-delay to stagger. */
+  .rise-in {
+    animation: rise 0.75s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .reveal-word {
+    display: inline-block;
+    animation: rise 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  /* Page header banner. */
+  .banner-image {
+    animation: kenburns 22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .banner-grid {
+    background-image:
+      linear-gradient(
+        to right,
+        color-mix(in oklab, var(--navy-foreground) 30%, transparent) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        to bottom,
+        color-mix(in oklab, var(--navy-foreground) 30%, transparent) 1px,
+        transparent 1px
+      );
+    background-size: 3.5rem 3.5rem;
+  }
+
+  /* Soft background light that slowly drifts. */
+  .orb {
+    animation: drift 14s ease-in-out infinite;
+  }
+
+  /* Animated ambience behind dark sections. Paired with
+     components/react-bits/Aurora, which positions the blobs. */
+  .aurora-blob {
+    position: absolute;
+    border-radius: 9999px;
+    filter: blur(60px);
+    will-change: transform, opacity;
+    animation: aurora 20s ease-in-out infinite;
+  }
+  .animated-grid {
+    background-image:
+      linear-gradient(
+        to right,
+        color-mix(in oklab, var(--primary) 55%, transparent) 1px,
+        transparent 1px
+      ),
+      linear-gradient(
+        to bottom,
+        color-mix(in oklab, var(--primary) 55%, transparent) 1px,
+        transparent 1px
+      );
+    background-size: 3rem 3rem;
+    animation: grid-pan 24s linear infinite;
+  }
+
+  /* Infinite ribbon for logos, makes and categories. */
+  .marquee-mask {
+    mask-image: linear-gradient(to right, transparent, black 7%, black 93%, transparent);
+    -webkit-mask-image: linear-gradient(to right, transparent, black 7%, black 93%, transparent);
+  }
+  .marquee-track {
+    display: flex;
+    width: max-content;
+    animation: marquee 34s linear infinite;
+  }
+  .marquee-track:hover {
+    animation-play-state: paused;
+  }
+
+  /* Fade-in accent bar for cells inside hairline (gap-px) grids, where a
+     background change would be invisible against the section tint. */
+  .cell-hover {
+    transition:
+      background-color 0.3s ease,
+      box-shadow 0.3s ease;
+  }
+  .cell-hover:hover {
+    background-color: var(--card);
+    box-shadow: inset 0 3px 0 0 var(--primary);
+  }
+
+  /* Card hover treatment for free-standing (non-hairline) cards. */
+  .card-lift {
+    transition:
+      transform 0.4s cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 0.4s ease,
+      border-color 0.3s ease;
+  }
+  .card-lift:hover {
+    transform: translateY(-5px);
+    border-color: color-mix(in oklab, var(--primary) 55%, var(--border));
+    box-shadow: 0 22px 45px -28px color-mix(in oklab, var(--navy) 70%, transparent);
+  }
+
+  /* Cursor-following glow. Position comes from --spot-x/--spot-y, written by
+     components/react-bits/SpotlightCard on pointer move. */
+  .spotlight {
+    position: relative;
+  }
+  .spotlight::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.35s ease;
+    background: radial-gradient(
+      260px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+      color-mix(in oklab, var(--primary) 18%, transparent),
+      transparent 72%
+    );
+  }
+  .spotlight:hover::after {
+    opacity: 1;
+  }
+
+  /* Light sweep across primary buttons. */
+  .sheen {
+    position: relative;
+    overflow: hidden;
+  }
+  .sheen::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: linear-gradient(
+      105deg,
+      transparent 35%,
+      rgb(255 255 255 / 0.34) 50%,
+      transparent 65%
+    );
+    transform: translateX(-130%);
+    transition: transform 0.75s ease;
+  }
+  .sheen:hover::after {
+    transform: translateX(130%);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .rise-in,
+    .reveal-word,
+    .banner-image,
+    .orb,
+    .aurora-blob,
+    .animated-grid,
+    .marquee-track {
+      animation: none !important;
+    }
+    .marquee-mask {
+      mask-image: none;
+      -webkit-mask-image: none;
+    }
+    .card-lift:hover {
+      transform: none;
+    }
+    .sheen::after {
+      display: none;
+    }
+  }
 }
