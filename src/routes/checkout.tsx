@@ -1,11 +1,12 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent } from "react";
-import { ArrowRight, CheckCircle2, Lock, ShieldCheck } from "lucide-react";
+import { ArrowRight, CheckCircle2, Lock, ShieldCheck, TicketPercent } from "lucide-react";
 import { toast } from "sonner";
 import { PageHeader, SiteLayout } from "@/components/site/SiteLayout";
 import { useCart } from "@/lib/cart";
-import { confirmOrder, placeOrder } from "@/lib/commerce";
-import { createCheckoutSession } from "@/lib/payments";
+import { getCurrentUser } from "@/lib/auth";
+import { getAccount } from "@/lib/account";
+import { getCheckoutStatus, startCheckout } from "@/lib/commerce";
 import { formatPrice } from "@/lib/shop-data";
 import { pageBanners } from "@/lib/site-data";
 
@@ -46,58 +47,199 @@ const emptyForm = {
   notes: "",
 };
 
+type ConfirmState = "checking" | "paid" | "pending" | "failed" | "expired" | "cancelled" | "not_found";
+
 function Checkout() {
   const { items, subtotal, clear, ready, count } = useCart();
   const search = Route.useSearch();
   const [form, setForm] = useState(emptyForm);
+  const [promoCode, setPromoCode] = useState("");
+  const [redeemPoints, setRedeemPoints] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
+  const [loyaltyPoints, setLoyaltyPoints] = useState(0);
   const [submitting, setSubmitting] = useState(false);
-  const [demoOrder, setDemoOrder] = useState<{ reference: string; total: number } | null>(null);
+  const [demoOrder, setDemoOrder] = useState<{
+    reference: string;
+    total: number;
+    discount: number;
+    promotions: string[];
+  } | null>(null);
   const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<ConfirmState>("checking");
 
-  const stripeSuccess = search.status === "success";
-  const orderComplete = stripeSuccess || demoOrder !== null;
-
+  // Prefill delivery details and loyalty balance for signed-in customers.
   useEffect(() => {
-    if (orderComplete) clear();
-  }, [orderComplete, clear]);
-
-  // Back from the payment provider: mark the stored order as paid and show its reference.
-  useEffect(() => {
-    if (!stripeSuccess || !search.session_id) return;
     let active = true;
-    confirmOrder({ data: { paymentRef: search.session_id } })
-      .then((result) => {
-        if (active && result) setConfirmedRef(result.reference);
+    getCurrentUser()
+      .then((user) => {
+        if (!active || !user) return;
+        setSignedIn(true);
+        setForm((current) => ({
+          ...current,
+          name: current.name || user.name,
+          email: current.email || user.email,
+          phone: current.phone || user.phone,
+        }));
+        return getAccount().then((overview) => {
+          if (active) setLoyaltyPoints(overview.loyaltyPoints);
+        });
       })
       .catch(() => {
-        // The order is already saved; this only affects the reference we display.
+        // Guest checkout remains available if the session lookup fails.
       });
     return () => {
       active = false;
     };
+  }, []);
+
+  const stripeSuccess = search.status === "success" && Boolean(search.session_id);
+  const paid = demoOrder !== null || (stripeSuccess && confirmState === "paid");
+
+  // Only empty the cart once the order is actually settled.
+  useEffect(() => {
+    if (paid) clear();
+  }, [paid, clear]);
+
+  // Back from the payment provider: ask the server for the stored order status.
+  // The server reconciles with Stripe if the webhook has not arrived yet.
+  useEffect(() => {
+    if (!stripeSuccess || !search.session_id) return;
+    const sessionId = search.session_id;
+    let active = true;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const check = async () => {
+      attempts += 1;
+      try {
+        const result = await getCheckoutStatus({ data: { sessionId } });
+        if (!active) return;
+        if (!result) {
+          setConfirmState("not_found");
+          return;
+        }
+        setConfirmedRef(result.reference);
+        if (result.paid) {
+          setConfirmState("paid");
+          return;
+        }
+        if (result.status === "failed" || result.status === "expired" || result.status === "cancelled") {
+          setConfirmState(result.status);
+          return;
+        }
+        if (attempts >= 10) {
+          setConfirmState("pending");
+          return;
+        }
+      } catch {
+        if (!active) return;
+        if (attempts >= 10) {
+          setConfirmState("pending");
+          return;
+        }
+      }
+      timer = setTimeout(check, 2000);
+    };
+
+    timer = setTimeout(check, 300);
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
   }, [stripeSuccess, search.session_id]);
 
-  if (orderComplete) {
-    const reference = confirmedRef ?? demoOrder?.reference ?? search.session_id ?? "";
+  const confirmation = (title: string, message: string, reference: string | null) => (
+    <SiteLayout>
+      <section className="container-site flex flex-col items-center py-24 text-center">
+        <CheckCircle2 size={52} className="text-primary" />
+        <p className="eyebrow mt-6">Order confirmed</p>
+        <h1 className="mt-3 text-5xl font-semibold text-navy md:text-6xl">{title}</h1>
+        <p className="mt-4 max-w-lg text-muted-foreground">{message}</p>
+        {reference && (
+          <p className="mt-4 border border-border px-4 py-2 text-xs uppercase tracking-[0.12em] text-muted-foreground">
+            Reference: {reference}
+          </p>
+        )}
+        {demoOrder && demoOrder.discount > 0 && (
+          <p className="mt-3 text-sm text-primary">
+            Savings applied: {formatPrice(demoOrder.discount)}
+            {demoOrder.promotions.length > 0 ? ` (${demoOrder.promotions.join(", ")})` : ""}
+          </p>
+        )}
+        <div className="mt-8 flex flex-wrap justify-center gap-4">
+          <Link to="/products" className="btn-brand">
+            Continue shopping <ArrowRight size={14} />
+          </Link>
+          <Link to="/contact" className="btn-ghost">
+            Contact our team
+          </Link>
+        </div>
+      </section>
+    </SiteLayout>
+  );
+
+  if (paid) {
+    return confirmation(
+      "Thank you.",
+      "Your payment was received and your order is being prepared. Our team will contact you to confirm fitment, delivery and any trade requirements.",
+      confirmedRef ?? demoOrder?.reference ?? null,
+    );
+  }
+
+  if (stripeSuccess) {
+    if (
+      confirmState === "failed" ||
+      confirmState === "expired" ||
+      confirmState === "cancelled" ||
+      confirmState === "not_found"
+    ) {
+      return (
+        <SiteLayout>
+          <section className="container-site flex flex-col items-center py-24 text-center">
+            <p className="eyebrow">Payment not completed</p>
+            <h1 className="mt-3 text-5xl font-semibold text-navy md:text-6xl">
+              We could not confirm that payment.
+            </h1>
+            <p className="mt-4 max-w-lg text-muted-foreground">
+              You have not been charged for this attempt. Your cart is still saved, so you can try
+              again or contact our team if you need help.
+            </p>
+            {confirmedRef && (
+              <p className="mt-4 border border-border px-4 py-2 text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                Reference: {confirmedRef}
+              </p>
+            )}
+            <div className="mt-8 flex flex-wrap justify-center gap-4">
+              <Link to="/cart" className="btn-brand">
+                Back to cart <ArrowRight size={14} />
+              </Link>
+              <Link to="/contact" className="btn-ghost">
+                Contact our team
+              </Link>
+            </div>
+          </section>
+        </SiteLayout>
+      );
+    }
+
     return (
       <SiteLayout>
         <section className="container-site flex flex-col items-center py-24 text-center">
-          <CheckCircle2 size={52} className="text-primary" />
-          <p className="eyebrow mt-6">Order confirmed</p>
-          <h1 className="mt-3 text-5xl font-semibold text-navy md:text-6xl">Thank you.</h1>
+          <p className="eyebrow">Payment processing</p>
+          <h1 className="mt-3 text-5xl font-semibold text-navy md:text-6xl">
+            {confirmState === "pending" ? "Still confirming your payment." : "Confirming your payment…"}
+          </h1>
           <p className="mt-4 max-w-lg text-muted-foreground">
-            Your payment was received and your order is being prepared. Our team will contact you to
-            confirm fitment, delivery and any trade requirements.
+            {confirmState === "pending"
+              ? "Your payment is being confirmed with our provider. We will email you as soon as it clears — no need to pay again."
+              : "Please wait a moment while we confirm your payment with our provider."}
           </p>
-          {reference && (
+          {confirmedRef && (
             <p className="mt-4 border border-border px-4 py-2 text-xs uppercase tracking-[0.12em] text-muted-foreground">
-              Reference: {reference}
+              Reference: {confirmedRef}
             </p>
           )}
           <div className="mt-8 flex flex-wrap justify-center gap-4">
-            <Link to="/products" className="btn-brand">
-              Continue shopping <ArrowRight size={14} />
-            </Link>
             <Link to="/contact" className="btn-ghost">
               Contact our team
             </Link>
@@ -144,47 +286,30 @@ function Checkout() {
     if (items.length === 0) return;
     setSubmitting(true);
     try {
-      const result = await createCheckoutSession({
+      const result = await startCheckout({
         data: {
-          origin: window.location.origin,
-          currency: "aed",
-          items: items.map((item) => ({
-            name: item.name,
-            description:
-              Object.entries(item.options)
-                .map(([name, value]) => `${name}: ${value}`)
-                .join(" · ") || undefined,
-            unitAmount: Math.round(item.unitPrice * 100),
-            quantity: item.qty,
-          })),
-          customer: form,
-        },
-      });
-
-      // Save the order before sending the customer to the payment provider, so a
-      // record exists even if they close the payment page without paying.
-      const order = await placeOrder({
-        data: {
-          currency: "aed",
-          paymentMode: result.mode,
-          paymentRef: result.mode === "stripe" ? result.sessionId : null,
           items: items.map((item) => ({
             productId: item.id,
-            name: item.name,
             options: item.options,
-            unitAmount: Math.round(item.unitPrice * 100),
             quantity: item.qty,
           })),
           customer: form,
+          ...(promoCode.trim() ? { promoCode: promoCode.trim() } : {}),
+          ...(signedIn && redeemPoints ? { redeemPoints: true } : {}),
         },
       });
 
       if (result.mode === "stripe") {
-        window.location.href = result.url;
+        window.location.assign(result.url);
         return;
       }
 
-      setDemoOrder({ reference: order.reference, total: order.subtotal / 100 });
+      setDemoOrder({
+        reference: result.reference,
+        total: result.total / 100,
+        discount: result.discount / 100,
+        promotions: result.promotions,
+      });
     } catch (error) {
       toast.error("Payment could not be started", {
         description: error instanceof Error ? error.message : "Please try again.",
@@ -292,6 +417,41 @@ function Checkout() {
                 onChange={(e) => setForm({ ...form, notes: e.target.value })}
               />
             </label>
+          </div>
+
+          <div className="border-t border-border pt-6">
+            <p className="eyebrow flex items-center gap-2">
+              <TicketPercent size={15} className="text-primary" /> Offers & rewards
+            </p>
+            <label className="mt-3 block">
+              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                Promo code (optional)
+              </span>
+              <input
+                className={field}
+                maxLength={40}
+                placeholder="Enter discount code"
+                value={promoCode}
+                onChange={(e) => setPromoCode(e.target.value)}
+              />
+            </label>
+            {signedIn && loyaltyPoints > 0 && (
+              <label className="mt-3 flex items-start gap-2 text-sm text-muted-foreground">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={redeemPoints}
+                  onChange={(e) => setRedeemPoints(e.target.checked)}
+                />
+                <span>
+                  Redeem my loyalty points ({loyaltyPoints.toLocaleString("en-AE")} points ≈{" "}
+                  {formatPrice(loyaltyPoints / 100)})
+                </span>
+              </label>
+            )}
+            <p className="mt-2 text-xs text-muted-foreground">
+              Automatic offers and eligible discounts are applied when you place the order.
+            </p>
           </div>
 
           <div className="border-t border-border pt-6">

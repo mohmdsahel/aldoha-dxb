@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
-import { useState, type ReactNode } from "react";
-import { Heart, Mail, Menu, MessageCircle, Phone, ShoppingCart, X } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { Heart, Mail, Menu, MessageCircle, Phone, ShieldCheck, ShoppingCart, UserRound, X } from "lucide-react";
 import { Logo } from "./Logo";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,9 @@ import { ScrollAnimations } from "./ScrollAnimations";
 import { SplitText } from "@/components/react-bits/SplitText";
 import { Aurora } from "@/components/react-bits/Aurora";
 import { SearchBar } from "./SearchBar";
+import { getCurrentUser } from "@/lib/auth";
+import type { SessionUser } from "@/lib/auth.server";
+import { isStaffRole } from "@/lib/rbac";
 import {
   EMAIL,
   PHONE,
@@ -67,7 +70,24 @@ function FavouritesButton() {
 
 export function SiteLayout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const [user, setUser] = useState<SessionUser | null>(null);
   const reduced = useReducedMotion();
+
+  useEffect(() => {
+    let active = true;
+    getCurrentUser()
+      .then((session) => {
+        if (active) setUser(session);
+      })
+      .catch(() => {
+        // Session lookup is non-critical for public pages.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const staff = user !== null && isStaffRole(user.role);
   return (
     <div className="min-h-screen bg-background text-foreground">
       <div className="bg-navy text-navy-foreground">
@@ -106,6 +126,24 @@ export function SiteLayout({ children }: { children: ReactNode }) {
           </nav>
           <div className="flex items-center gap-1">
             <SearchBar />
+            <Link
+              to={user ? "/account" : "/login"}
+              aria-label={user ? "My account" : "Sign in"}
+              title={user ? `My account (${user.email})` : "Sign in"}
+              className="relative inline-flex h-9 w-9 items-center justify-center text-foreground transition-colors hover:text-primary"
+            >
+              <UserRound size={20} />
+            </Link>
+            {staff && (
+              <Link
+                to="/admin"
+                aria-label="Staff admin"
+                title="Staff admin"
+                className="relative hidden h-9 w-9 items-center justify-center text-foreground transition-colors hover:text-primary sm:inline-flex"
+              >
+                <ShieldCheck size={20} />
+              </Link>
+            )}
             <FavouritesButton />
             <CartButton />
             <Button
@@ -152,6 +190,22 @@ export function SiteLayout({ children }: { children: ReactNode }) {
               >
                 <ShoppingCart size={16} /> Cart
               </Link>
+              <Link
+                to={user ? "/account" : "/login"}
+                onClick={() => setOpen(false)}
+                className="flex items-center gap-2 py-3 text-sm font-medium"
+              >
+                <UserRound size={16} /> {user ? "My account" : "Sign in"}
+              </Link>
+              {staff && (
+                <Link
+                  to="/admin"
+                  onClick={() => setOpen(false)}
+                  className="flex items-center gap-2 py-3 text-sm font-medium"
+                >
+                  <ShieldCheck size={16} /> Staff admin
+                </Link>
+              )}
             </motion.nav>
           )}
         </AnimatePresence>
@@ -181,6 +235,11 @@ export function SiteLayout({ children }: { children: ReactNode }) {
               <li>
                 <Link to="/favourites" className="hover:text-primary">
                   Favourites
+                </Link>
+              </li>
+              <li>
+                <Link to="/account" className="hover:text-primary">
+                  My account
                 </Link>
               </li>
             </ul>

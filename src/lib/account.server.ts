@@ -1,0 +1,278 @@
+import { randomUUID } from "node:crypto";
+import { getDb, nowIso } from "./db.server";
+import { requireUser, type SessionUser } from "./auth.server";
+import { orderTotal, recordAudit, type Order, type OrderStatus } from "./orders.server";
+import { hashPassword, passwordIssues, verifyPassword } from "./password";
+
+export type AddressRecord = {
+  id: string;
+  label: string;
+  name: string;
+  phone: string;
+  address: string;
+  city: string;
+  country: string;
+  isDefault: boolean;
+};
+
+export type AccountOrder = {
+  id: string;
+  reference: string;
+  createdAt: string;
+  status: OrderStatus;
+  paymentMode: "stripe" | "demo";
+  currency: string;
+  subtotal: number;
+  discount: number;
+  total: number;
+  lines: Order["lines"];
+  customer: Order["customer"];
+};
+
+export type SavedPaymentMethod = {
+  id: string;
+  brand: string;
+  last4: string;
+  expMonth: number | null;
+  expYear: number | null;
+  isDefault: boolean;
+  createdAt: string;
+};
+
+export type AccountOverview = {
+  user: SessionUser;
+  orders: AccountOrder[];
+  addresses: AddressRecord[];
+  paymentMethods: SavedPaymentMethod[];
+  returns: Awaited<ReturnType<typeof import("./returns.server").listReturnsForUser>>;
+  loyaltyPoints: number;
+  refunds: Awaited<ReturnType<typeof import("./returns.server").listRefunds>>;
+};
+
+type Row = Record<string, unknown>;
+
+export const getAccountOverview = async (): Promise<AccountOverview> => {
+  const user = requireUser();
+  const db = getDb();
+  const orders = await import("./orders.server");
+  const returns = await import("./returns.server");
+  const promotions = await import("./promotions.server");
+
+  const orderRows = orders.listOrders({ userId: user.id, limit: 200 });
+  const myOrders: AccountOrder[] = orderRows.map((order) => ({
+    id: order.id,
+    reference: order.reference,
+    createdAt: order.createdAt,
+    status: order.status,
+    paymentMode: order.paymentMode,
+    currency: order.currency,
+    subtotal: order.subtotal,
+    discount: order.discount,
+    total: orderTotal(order),
+    lines: order.lines,
+    customer: order.customer,
+  }));
+
+  const addressRows = db
+    .prepare("SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, created_at DESC")
+    .all(user.id) as Row[];
+  const addresses: AddressRecord[] = addressRows.map((row) => ({
+    id: String(row["id"]),
+    label: String(row["label"]),
+    name: String(row["name"]),
+    phone: String(row["phone"] ?? ""),
+    address: String(row["address"]),
+    city: String(row["city"]),
+    country: String(row["country"]),
+    isDefault: Number(row["is_default"]) === 1,
+  }));
+
+  const methodRows = db
+    .prepare("SELECT * FROM payment_methods WHERE user_id = ? ORDER BY is_default DESC, created_at DESC")
+    .all(user.id) as Row[];
+  const paymentMethods: SavedPaymentMethod[] = methodRows.map((row) => ({
+    id: String(row["id"]),
+    brand: String(row["brand"] ?? "card"),
+    last4: String(row["last4"] ?? "****"),
+    expMonth: row["exp_month"] === null ? null : Number(row["exp_month"]),
+    expYear: row["exp_year"] === null ? null : Number(row["exp_year"]),
+    isDefault: Number(row["is_default"]) === 1,
+    createdAt: String(row["created_at"]),
+  }));
+
+  const myReturns = returns.listReturnsForUser(user.id, user.email);
+  const refunds = returns
+    .listRefunds()
+    .filter((refund) => orderRows.some((order) => order.id === refund.orderId));
+
+  return {
+    user,
+    orders: myOrders,
+    addresses,
+    paymentMethods,
+    returns: myReturns,
+    loyaltyPoints: promotions.getLoyaltyBalance(user.id),
+    refunds,
+  };
+};
+
+export const updateProfile = (input: {
+  name: string;
+  phone: string;
+}): SessionUser => {
+  const user = requireUser();
+  getDb()
+    .prepare("UPDATE users SET name = ?, phone = ?, updated_at = ? WHERE id = ?")
+    .run(input.name.trim(), input.phone.trim(), nowIso(), user.id);
+  recordAudit({
+    actor: `user:${user.id}`,
+    action: "user.profile_updated",
+    entity: "user",
+    entityId: user.id,
+  });
+  return { ...user, name: input.name.trim(), phone: input.phone.trim() };
+};
+
+export const changePassword = (input: {
+  currentPassword: string;
+  newPassword: string;
+}): { ok: true } => {
+  const user = requireUser();
+  const issues = passwordIssues(input.newPassword);
+  if (issues[0]) throw new Error(issues[0]);
+  const row = getDb().prepare("SELECT password_hash FROM users WHERE id = ?").get(user.id) as
+    | { password_hash: string }
+    | undefined;
+  if (!row || !verifyPassword(input.currentPassword, row.password_hash)) {
+    throw new Error("Current password is incorrect.");
+  }
+  getDb()
+    .prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
+    .run(hashPassword(input.newPassword), nowIso(), user.id);
+  recordAudit({
+    actor: `user:${user.id}`,
+    action: "user.password_changed",
+    entity: "user",
+    entityId: user.id,
+  });
+  return { ok: true };
+};
+
+export const addAddress = (input: {
+  label: string;
+  name: string;
+  phone: string;
+  address: string;
+  city: string;
+  country: string;
+  isDefault: boolean;
+}): AddressRecord => {
+  const user = requireUser();
+  const db = getDb();
+  const id = randomUUID();
+  if (input.isDefault) {
+    db.prepare("UPDATE addresses SET is_default = 0 WHERE user_id = ?").run(user.id);
+  }
+  db.prepare(
+    `INSERT INTO addresses (id, user_id, label, name, phone, address, city, country, is_default, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    user.id,
+    input.label.trim().slice(0, 40) || "Home",
+    input.name.trim(),
+    input.phone.trim(),
+    input.address.trim(),
+    input.city.trim(),
+    input.country.trim(),
+    input.isDefault ? 1 : 0,
+    nowIso(),
+  );
+  return { id, ...input };
+};
+
+export const deleteAddress = (id: string): { ok: true } => {
+  const user = requireUser();
+  getDb().prepare("DELETE FROM addresses WHERE id = ? AND user_id = ?").run(id, user.id);
+  return { ok: true };
+};
+
+export const requestReturn = async (input: {
+  orderId: string;
+  items: Array<{ productId: string; quantity: number }>;
+  reason: string;
+}) => {
+  const user = requireUser();
+  const returns = await import("./returns.server");
+  return returns.createReturnRequest({
+    orderId: input.orderId,
+    userId: user.id,
+    customerEmail: user.email,
+    items: input.items,
+    reason: input.reason,
+  });
+};
+
+export const startSavedMethodSetup = async (): Promise<{ url: string }> => {
+  const user = requireUser();
+  const payments = await import("./payments.server");
+  const { getRequestUrl } = await import("@tanstack/react-start/server");
+  if (!payments.isStripeConfigured()) {
+    throw new Error("Saved payment methods require Stripe to be configured.");
+  }
+  const db = getDb();
+  let customerId = user.stripeCustomerId;
+  if (!customerId) {
+    const customer = await payments.createStripeCustomer({
+      email: user.email,
+      name: user.name,
+      metadata: { user_id: user.id },
+    });
+    customerId = customer.id;
+    db.prepare("UPDATE users SET stripe_customer_id = ?, updated_at = ? WHERE id = ?").run(
+      customerId,
+      nowIso(),
+      user.id,
+    );
+  }
+  const configured = process.env["APP_ORIGIN"]?.trim();
+  let origin: string;
+  try {
+    origin = configured ? new URL(configured).origin : new URL(getRequestUrl()).origin;
+  } catch {
+    origin = new URL(getRequestUrl()).origin;
+  }
+  const session = await payments.createStripeSetupSession({
+    customerId,
+    origin,
+    userId: user.id,
+    idempotencyKey: `setup_${user.id}_${Date.now()}`,
+  });
+  if (!session.url) throw new Error("Payment provider did not return a setup URL.");
+  return { url: session.url };
+};
+
+export const removeSavedMethod = async (id: string): Promise<{ ok: true }> => {
+  const user = requireUser();
+  const db = getDb();
+  const row = db
+    .prepare("SELECT provider_ref FROM payment_methods WHERE id = ? AND user_id = ?")
+    .get(id, user.id) as { provider_ref: string } | undefined;
+  if (!row) throw new Error("Saved payment method not found.");
+  const payments = await import("./payments.server");
+  if (payments.isStripeConfigured()) {
+    try {
+      await payments.detachStripePaymentMethod(row.provider_ref);
+    } catch (error) {
+      console.error("Failed to detach Stripe payment method", error);
+    }
+  }
+  db.prepare("DELETE FROM payment_methods WHERE id = ? AND user_id = ?").run(id, user.id);
+  recordAudit({
+    actor: `user:${user.id}`,
+    action: "payment_method.removed",
+    entity: "payment_method",
+    entityId: id,
+  });
+  return { ok: true };
+};

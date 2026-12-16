@@ -207,39 +207,19 @@ export const branches = [
 export const pad = (n: number) => String(n).padStart(2, "0");
 
 /**
- * Wide banner artwork for the page headers.
- *
- * Rendered through the workspace image endpoint so the repo does not have to
- * carry large binaries; each header lays a navy veil over the photo so the
- * title stays legible. Swap any value for a real photo URL when photography is
- * available — the header only needs the path.
+ * Wide banner artwork for the page headers, served from local files in
+ * public/. Each header lays a navy veil over the image so the title stays
+ * legible; swap any value for real photography when available.
  */
-const banner = (prompt: string) =>
-  `/api/ide/v1/text_to_image?prompt=${encodeURIComponent(prompt)}&image_size=landscape_16_9`;
-
 export const pageBanners = {
-  about: banner(
-    "cinematic wide photograph of a large automotive spare parts warehouse in Dubai, tall shelves stacked with boxed car accessories and 4x4 parts, warm industrial lighting, deep shadows, dark moody tones",
-  ),
-  products: banner(
-    "cinematic wide photograph of automotive lighting and 4x4 accessories arranged on a dark workshop bench, LED headlights, off-road spotlights, chrome trim parts, dramatic studio lighting, deep dark background",
-  ),
-  trade: banner(
-    "cinematic wide photograph of an automotive parts distribution warehouse loading bay in Dubai, pallets of boxed car accessories and a loading van, warm industrial lighting, deep shadows, dark moody tones",
-  ),
-  branches: banner(
-    "cinematic wide photograph of a Deira Dubai street lined with automotive shops and car parts storefronts at dusk, warm shop lights, dark moody sky",
-  ),
-  contact: banner(
-    "cinematic wide photograph of a modern automotive trade office interior in Dubai, service counter with car parts on display shelves, warm lighting, dark tones",
-  ),
-  cart: banner(
-    "cinematic wide photograph of car accessories and boxed auto parts laid out on a dark counter ready for packing, studio lighting, moody dark background",
-  ),
-  checkout: banner(
-    "cinematic wide photograph of a delivery van being loaded with boxed car parts in a Dubai warehouse at dusk, warm light, dark moody tones",
-  ),
-};
+  about: "/light3.png",
+  products: "/images/categories/automotive-lighting.jpg",
+  trade: "/light4.png",
+  branches: "/light5.png",
+  contact: "/light6.png",
+  cart: "/light7.png",
+  checkout: "/light8.png",
+} as const;
 
 /** Who the trade desk serves. */
 export const tradeSegments = [

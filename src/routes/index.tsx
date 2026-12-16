@@ -1,7 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   ArrowUpRight,
-  BadgeCheck,
   Check,
   ChevronRight,
   Clock,
@@ -10,15 +9,13 @@ import {
   ShieldCheck,
   Truck,
 } from "lucide-react";
-import hero from "@/assets/hero.jpg";
 import trade from "@/assets/trade.jpg";
-import heroVideo from "@/assets/hero-4x4.mp4";
 import { SiteLayout } from "@/components/site/SiteLayout";
+import { HeroCarousel } from "@/components/site/HeroCarousel";
 import { BrandLogo } from "@/components/site/BrandLogo";
 import { FavouriteButton } from "@/components/site/FavouriteButton";
 import { Aurora, AnimatedGrid } from "@/components/react-bits/Aurora";
 import { CountUp } from "@/components/react-bits/CountUp";
-import { SplitText } from "@/components/react-bits/SplitText";
 import { Marquee } from "@/components/react-bits/Marquee";
 import { SpotlightCard } from "@/components/react-bits/SpotlightCard";
 import {
@@ -86,84 +83,11 @@ const advantage = [
   { icon: ShieldCheck, text: "Authorised distribution for leading brands" },
 ];
 
-const heroTrust = [
-  { icon: BadgeCheck, text: "Trading since 1994" },
-  { icon: Truck, text: "UAE-wide delivery or collection" },
-  { icon: ShieldCheck, text: "Secure online payment" },
-];
-
 function Index() {
   const reduced = useReducedMotion();
   return (
     <SiteLayout>
-      <section className="relative isolate overflow-hidden bg-navy text-navy-foreground">
-        {/* Background Video */}
-        {reduced ? (
-          <img
-            src={hero}
-            alt="Al Doha 4x4 accessories and automotive styling"
-            width={1920}
-            height={1088}
-            className="absolute inset-0 -z-10 h-full w-full object-cover opacity-60"
-          />
-        ) : (
-          <video
-            autoPlay
-            loop
-            muted
-            playsInline
-            poster={hero}
-            className="absolute inset-0 -z-10 h-full w-full object-cover opacity-40"
-          >
-            <source src={heroVideo} type="video/mp4" />
-          </video>
-        )}
-
-        {/* Contrast gradient overlay */}
-        <div className="absolute inset-0 -z-10 bg-gradient-to-r from-navy via-navy/80 to-navy/40" />
-
-        {/* Slow-drifting background light */}
-        <Aurora className="-z-10" />
-
-        <div className="container-site py-24 md:py-28">
-          <p className="rise-in text-xs font-semibold uppercase tracking-[0.2em]">
-            4x4 accessories · automotive styling · Dubai, UAE since 1994
-          </p>
-          <h1 className="mt-6 text-6xl font-semibold md:text-9xl">
-            <SplitText as="span" text="The right part." delay={0.1} className="block" />
-            <SplitText as="span" text="The right fit." delay={0.3} className="block text-primary" />
-          </h1>
-          <p
-            className="rise-in mt-8 max-w-lg text-lg font-light opacity-90"
-            style={{ animationDelay: "0.5s" }}
-          >
-            Your partner in 4x4 accessories and automotive solutions for SUVs, off-road vehicles,
-            pickups and passenger cars.
-          </p>
-          <div
-            className="rise-in mt-10 flex flex-wrap items-center gap-8"
-            style={{ animationDelay: "0.65s" }}
-          >
-            <Link to="/products" className="btn-brand sheen">
-              Shop the range <ArrowUpRight size={14} />
-            </Link>
-            <Link to="/trade" className="btn-ghost">
-              Trade & wholesale <ChevronRight size={14} />
-            </Link>
-          </div>
-          <ul
-            className="rise-in mt-14 flex flex-wrap gap-x-10 gap-y-3 border-t border-navy-foreground/15 pt-6 text-xs font-semibold uppercase tracking-[0.12em] opacity-85"
-            style={{ animationDelay: "0.8s" }}
-          >
-            {heroTrust.map((item) => (
-              <li key={item.text} className="flex items-center gap-2">
-                <item.icon size={15} className="text-primary" />
-                {item.text}
-              </li>
-            ))}
-          </ul>
-        </div>
-      </section>
+      <HeroCarousel />
 
       <section className="bg-primary text-primary-foreground">
         <div className="container-site grid grid-cols-2 md:grid-cols-4">
