@@ -18,6 +18,8 @@ dist-ssr
 
 # Local order database (SQLite)
 data/
+# Encrypted database backups (never commit these)
+backups/
 
 # Local secrets (Stripe key, Focus6 credentials)
 .env

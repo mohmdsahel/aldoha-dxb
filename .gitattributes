@@ -1,0 +1,22 @@
+# Normalise line endings so the LF-based Prettier config lints identically on
+# Windows and Linux checkouts (without this, a CRLF checkout reports ~17k
+# "Delete ␍" errors).
+* text=auto eol=lf
+
+# Binary assets must never be text-normalised.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.avif binary
+*.ico binary
+*.pdf binary
+*.xlsx binary
+*.xls binary
+*.sqlite binary
+*.sqlite3 binary
+*.zip binary
+*.woff binary
+*.woff2 binary
+*.mp4 binary

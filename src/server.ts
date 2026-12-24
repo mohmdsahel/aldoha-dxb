@@ -23,7 +23,10 @@ function withSecurityHeaders(response: Response, request: Request): Response {
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
   headers.set("Cross-Origin-Opener-Policy", "same-origin");
   headers.set("Content-Security-Policy", CSP);
-  if (request.url.startsWith("https://")) {
+  // Behind the Caddy reverse proxy the app sees http:// and the real scheme
+  // arrives in x-forwarded-proto, so check that before the raw request URL.
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  if (forwardedProto === "https" || request.url.startsWith("https://")) {
     headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }
   return new Response(response.body, {

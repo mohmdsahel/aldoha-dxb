@@ -1,0 +1,26 @@
+node_modules
+.output
+.vinxi
+.nitro
+.tanstack
+.wrangler
+
+# Never bake the database, its backups or secrets into an image.
+data
+backups
+.env
+.env.*
+
+# Never bake the stock spreadsheet (wholesale prices) into an image.
+*.xlsx
+*.csv
+
+.git
+.gitignore
+.github
+.vscode
+.idea
+*.log
+coverage
+dist
+dist-ssr

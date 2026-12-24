@@ -34,9 +34,15 @@ export const stripeSecretKey = () => process.env["STRIPE_SECRET_KEY"]?.trim() ||
 export const stripeWebhookSecret = () => process.env["STRIPE_WEBHOOK_SECRET"]?.trim() || null;
 export const isStripeConfigured = () => stripeSecretKey() !== null;
 
-/** Simulated payments are opt-in for local development only, never when Stripe is configured. */
+/** True when the server is running in production. */
+export const isProduction = () => process.env["NODE_ENV"] === "production";
+
+/**
+ * Simulated payments are opt-in for local development only. They are refused in
+ * production (regardless of PAYMENTS_DEMO) and whenever Stripe is configured.
+ */
 export const isDemoPaymentsEnabled = () =>
-  !isStripeConfigured() && process.env["PAYMENTS_DEMO"] === "true";
+  !isProduction() && !isStripeConfigured() && process.env["PAYMENTS_DEMO"] === "true";
 
 const STRIPE_API = "https://api.stripe.com/v1";
 

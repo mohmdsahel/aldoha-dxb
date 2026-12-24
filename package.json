@@ -16,7 +16,7 @@
     "orders": "node scripts/list-orders.mjs"
   },
   "overrides": {
-    "rolldown": "1.2.1"
+    "rolldown": "1.6.0"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
@@ -72,7 +72,7 @@
     "tw-animate-css": "^1.3.4",
     "vaul": "^1.1.2",
     "vite-tsconfig-paths": "^6.0.2",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
@@ -83,18 +83,18 @@
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.2.0",
     "eslint": "^9.32.0",
-    "lightningcss": "^1.30.0",
     "eslint-config-prettier": "^10.1.1",
     "eslint-plugin-prettier": "^5.2.6",
     "eslint-plugin-react-hooks": "^5.2.0",
     "eslint-plugin-react-refresh": "^0.4.20",
     "globals": "^15.15.0",
     "jsdom": "^20.0.3",
+    "lightningcss": "^1.30.0",
     "nitro": "3.0.260603-beta",
     "prettier": "^3.7.3",
     "typescript": "^5.8.3",
     "typescript-eslint": "^8.56.1",
-    "vite": "8.1.5",
+    "vite": "^8.4.6",
     "vitest": "^4.1.10"
   }
 }

@@ -60,31 +60,46 @@ User=aldoha
 WantedBy=multi-user.target
 ```
 
-### Docker (example)
+### Container deployment (Docker Compose) — recommended
 
-```dockerfile
-FROM node:24-slim
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci
-COPY . .
-RUN npm run build
-ENV NODE_ENV=production
-EXPOSE 3000
-CMD ["node", ".output/server/index.mjs"]
-```
+The repository ships a production setup: `Dockerfile`, `docker-compose.yml` and
+`Caddyfile`. The image is a two-stage build; the runtime image holds only Nitro's
+`.output` bundle (no `node_modules`), Caddy terminates TLS automatically, and
+`data/` and `backups/` are bind-mounted so the database and its backups live
+outside the container. This must run somewhere with a **persistent disk** — see
+the note below on why Vercel cannot host it.
 
-Mount a persistent volume for `data/` and a backup directory. Focus6 bridge should be reachable from the container via your private network/VPN.
+1. Create the persisted directories (they are gitignored):
 
-### Reverse proxy
+   ```bash
+   mkdir -p data backups
+   ```
 
-Caddy is simplest — automatic TLS and HTTP→HTTPS redirect:
+2. Copy `.env.example` to `.env` and set at least `DOMAIN`, `ACME_EMAIL`,
+   `APP_ORIGIN`, the `STRIPE_*` values and `AGE_RECIPIENT`.
 
-```
-aldoha.ae {
-  reverse_proxy 127.0.0.1:3000
-}
-```
+3. Start and follow the logs:
+
+   ```bash
+   docker compose up -d --build
+   docker compose logs -f app
+   ```
+
+4. Verify `https://<DOMAIN>/` returns 200 and that `http://` redirects to it.
+
+The `app` container runs as root because `data/` is a host bind mount; to run it
+non-root, `chown 1000:1000 data backups` and add `user: "1000:1000"` to the `app`
+service. Update with `git pull && docker compose up -d --build`; migrations run
+on start. The Focus6 bridge must be reachable from the container over your
+private network/VPN (see docs/architecture.md).
+
+### Why not Vercel
+
+The application keeps accounts and orders in a local SQLite file
+(`ORDERS_DB_PATH`, default `./data/orders.sqlite`) via `node:sqlite`. Vercel's
+serverless filesystem is read-only and `/tmp` is not shared or persistent, so
+DB-backed actions (register, sign-in, orders, admin) cannot be stored reliably
+there. Hosting is therefore a VPS or container host with a persistent disk.
 
 ## 4. Stripe setup
 
@@ -101,21 +116,30 @@ Set `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.env` before the first start. On boot
 
 ## 5. Backups and restore
 
-The database uses WAL mode; always back up with SQLite's online backup so writes are consistent:
+The database uses WAL mode; always back up with SQLite's online backup so writes are consistent.
+
+`scripts/backup.sh` performs the whole step — online snapshot, `age` encryption,
+retention prune — and refuses to run if `AGE_RECIPIENT` is unset. Schedule it
+nightly (it reads `ORDERS_DB_PATH`, `BACKUP_DIR`, `RETENTION_DAYS`):
+
+```cron
+15 2 * * *  cd /srv/aldoha-dxb && ./scripts/backup.sh >> backups/backup.log 2>&1
+```
+
+The equivalent manual commands are:
 
 ```bash
 sqlite3 data/orders.sqlite ".backup 'backups/orders-$(date +%F).sqlite'"
-gzip backups/orders-$(date +%F).sqlite
-age -r <public-key> -o backups/orders-$(date +%F).sqlite.gz.age backups/orders-$(date +%F).sqlite.gz
+age -r <public-key> -o backups/orders-$(date +%F).sqlite.age backups/orders-$(date +%F).sqlite
 ```
 
-Schedule nightly via cron/systemd timer, upload encrypted copies off-site (S3/B2/rsync), keep 30 daily + 12 monthly. Restore drill quarterly:
+Upload encrypted copies off-site (S3/B2/rsync), keep 30 daily + 12 monthly. Restore drill quarterly:
 
 ```bash
-systemctl stop aldoha
-age -d -i key.txt backups/orders-YYYY-MM-DD.sqlite.gz.age | gunzip > data/orders.sqlite
+systemctl stop aldoha            # or: docker compose stop app
+age -d -i key.txt backups/orders-YYYY-MM-DD.sqlite.age > data/orders.sqlite
 rm -f data/orders.sqlite-wal data/orders.sqlite-shm
-systemctl start aldoha
+systemctl start aldoha           # or: docker compose start app
 sqlite3 data/orders.sqlite "PRAGMA integrity_check;"
 ```
 
@@ -140,6 +164,7 @@ Enable full-disk encryption on the server (LUKS/BitLocker) and on backup storage
 - [ ] `ADMIN_EMAIL`/`ADMIN_PASSWORD` removed after the first admin was created and password rotated
 - [ ] Staff roles assigned from `/admin/users`; only required staff have `admin`
 - [ ] `PAYMENTS_DEMO` unset/false; live Stripe keys configured; webhook secret set
+- [ ] `NODE_ENV=production` on the server (demo payments are refused there regardless of `PAYMENTS_DEMO`)
 - [ ] `APP_ORIGIN` set to HTTPS domain
 - [ ] TLS + HSTS via reverse proxy; disk encryption enabled
 - [ ] Backups scheduled, encrypted, off-site, restore tested

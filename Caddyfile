@@ -1,0 +1,13 @@
+# Caddy terminates TLS and proxies to the Nitro node-server.
+# DOMAIN and ACME_EMAIL come from .env (see docker-compose.yml).
+# Caddy sets X-Forwarded-Proto by default, which the app trusts for
+# HSTS and Secure cookies (getRequestUrl honours x-forwarded-proto).
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	reverse_proxy app:3000
+}
