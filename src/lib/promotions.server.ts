@@ -76,14 +76,14 @@ export type PromotionInputRecord = {
   active?: boolean | undefined;
 };
 
-export const listPromotions = (): Promotion[] => {
-  const rows = getDb()
+export const listPromotions = async (): Promise<Promotion[]> => {
+  const rows = await getDb()
     .prepare("SELECT * FROM promotions ORDER BY created_at DESC")
-    .all() as PromotionRow[];
+    .all<PromotionRow>();
   return rows.map(mapPromotion);
 };
 
-export const savePromotion = (input: PromotionInputRecord): Promotion => {
+export const savePromotion = async (input: PromotionInputRecord): Promise<Promotion> => {
   const db = getDb();
   const now = nowIso();
   const id = input.id ?? randomUUID();
@@ -95,14 +95,14 @@ export const savePromotion = (input: PromotionInputRecord): Promotion => {
     throw new Error("Percentage discounts cannot exceed 100%.");
   }
 
-  const existing = db.prepare("SELECT id, created_at FROM promotions WHERE id = ?").get(id) as
-    | { id: string; created_at: string }
-    | undefined;
+  const existing = await db
+    .prepare("SELECT id, created_at FROM promotions WHERE id = ?")
+    .get<{ id: string; created_at: string }>(id);
 
   if (code) {
-    const clash = db
+    const clash = await db
       .prepare("SELECT id FROM promotions WHERE UPPER(code) = ? AND id <> ?")
-      .get(code, id) as { id: string } | undefined;
+      .get<{ id: string }>(code, id);
     if (clash) throw new Error("Another promotion already uses this code.");
   }
 
@@ -125,46 +125,48 @@ export const savePromotion = (input: PromotionInputRecord): Promotion => {
   ] as const;
 
   if (existing) {
-    db.prepare(
-      `UPDATE promotions SET code = ?, name = ?, type = ?, value = ?, scope_products = ?, scope_categories = ?,
-         rules = ?, min_subtotal = ?, max_discount = ?, starts_at = ?, ends_at = ?, usage_limit = ?,
-         per_customer_limit = ?, stackable = ?, active = ?, updated_at = ?
-       WHERE id = ?`,
-    ).run(...values, now, id);
+    await db
+      .prepare(
+        `UPDATE promotions SET code = ?, name = ?, type = ?, value = ?, scope_products = ?, scope_categories = ?,
+           rules = ?, min_subtotal = ?, max_discount = ?, starts_at = ?, ends_at = ?, usage_limit = ?,
+           per_customer_limit = ?, stackable = ?, active = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(...values, now, id);
   } else {
-    db.prepare(
-      `INSERT INTO promotions (code, name, type, value, scope_products, scope_categories, rules,
-         min_subtotal, max_discount, starts_at, ends_at, usage_limit, per_customer_limit, stackable, active,
-         id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(...values, id, now, now);
+    await db
+      .prepare(
+        `INSERT INTO promotions (code, name, type, value, scope_products, scope_categories, rules,
+           min_subtotal, max_discount, starts_at, ends_at, usage_limit, per_customer_limit, stackable, active,
+           id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(...values, id, now, now);
   }
 
-  const row = db.prepare("SELECT * FROM promotions WHERE id = ?").get(id) as PromotionRow;
+  const row = (await db.prepare("SELECT * FROM promotions WHERE id = ?").get<PromotionRow>(id))!;
   return mapPromotion(row);
 };
 
-export const deletePromotion = (id: string): void => {
-  getDb().prepare("DELETE FROM promotions WHERE id = ?").run(id);
+export const deletePromotion = async (id: string): Promise<void> => {
+  await getDb().prepare("DELETE FROM promotions WHERE id = ?").run(id);
 };
 
-export const evaluateForCheckout = (input: {
+export const evaluateForCheckout = async (input: {
   lines: PromoLine[];
   subtotal: number;
   promoCode?: string | null;
   customerEmail: string;
-}): PromotionResult => {
+}): Promise<PromotionResult> => {
   const db = getDb();
-  const all = listPromotions();
-  const usage = db
+  const all = await listPromotions();
+  const usage = await db
     .prepare(
       "SELECT promotion_id, COUNT(*) AS total, SUM(CASE WHEN LOWER(customer_email) = ? THEN 1 ELSE 0 END) AS mine FROM promotion_redemptions GROUP BY promotion_id",
     )
-    .all(input.customerEmail.toLowerCase()) as Array<{
-    promotion_id: string;
-    total: number;
-    mine: number | null;
-  }>;
+    .all<{ promotion_id: string; total: string; mine: string | null }>(
+      input.customerEmail.toLowerCase(),
+    );
   const usageById = new Map(usage.map((row) => [row.promotion_id, row]));
   const promotions = all.map((promo) => {
     const counts = usageById.get(promo.id);

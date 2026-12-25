@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
-import { getDb, openDb, transaction } from "./db.server";
+import { getDb, openDb, transaction, type Db } from "./db.server";
 import { applyInventoryMovement } from "./inventory.server";
 import { recordOrderEvent } from "./order-events.server";
 import {
@@ -121,15 +120,15 @@ const mapShipment = (row: Row, items: ShipmentItem[]): Shipment => ({
   items,
 });
 
-const attachItems = (db: DatabaseSync, rows: Row[]): Shipment[] => {
+const attachItems = async (db: Db, rows: Row[]): Promise<Shipment[]> => {
   if (rows.length === 0) return [];
   const ids = rows.map((row) => String(row["id"]));
   const placeholders = ids.map(() => "?").join(", ");
-  const itemRows = db
+  const itemRows = await db
     .prepare(
-      `SELECT * FROM shipment_items WHERE shipment_id IN (${placeholders}) ORDER BY line_index ASC, rowid ASC`,
+      `SELECT * FROM shipment_items WHERE shipment_id IN (${placeholders}) ORDER BY line_index ASC, seq ASC`,
     )
-    .all(...ids) as Row[];
+    .all<Row>(...ids);
   const byShipment = new Map<string, ShipmentItem[]>();
   for (const itemRow of itemRows) {
     const item = mapItem(itemRow);
@@ -140,23 +139,23 @@ const attachItems = (db: DatabaseSync, rows: Row[]): Shipment[] => {
   return rows.map((row) => mapShipment(row, byShipment.get(String(row["id"])) ?? []));
 };
 
-export const getShipment = (id: string): Shipment | null => {
+export const getShipment = async (id: string): Promise<Shipment | null> => {
   const db = openDb();
-  const row = db
+  const row = await db
     .prepare(
       `SELECT s.*, o.reference AS order_reference FROM shipments s
        JOIN orders o ON o.id = s.order_id WHERE s.id = ?`,
     )
-    .get(id) as Row | undefined;
+    .get<Row>(id);
   if (!row) return null;
-  return attachItems(db, [row])[0] ?? null;
+  return (await attachItems(db, [row]))[0] ?? null;
 };
 
-export const listShipments = (filter?: {
+export const listShipments = async (filter?: {
   orderId?: string | undefined;
   status?: string | undefined;
   limit?: number | undefined;
-}): Shipment[] => {
+}): Promise<Shipment[]> => {
   const db = openDb();
   const where: string[] = [];
   const params: string[] = [];
@@ -173,20 +172,20 @@ export const listShipments = (filter?: {
   }
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const ordering = filter?.orderId
-    ? "s.created_at ASC, s.rowid ASC"
-    : "s.created_at DESC, s.rowid DESC";
+    ? "s.created_at ASC, s.seq ASC"
+    : "s.created_at DESC, s.seq DESC";
   const limit = Math.min(Math.max(filter?.limit ?? 200, 1), 500);
-  const rows = db
+  const rows = await db
     .prepare(
       `SELECT s.*, o.reference AS order_reference FROM shipments s
        JOIN orders o ON o.id = s.order_id ${clause} ORDER BY ${ordering} LIMIT ?`,
     )
-    .all(...params, limit) as Row[];
+    .all<Row>(...params, limit);
   return attachItems(db, rows);
 };
 
-export const getOrderShipmentState = (order: Order): OrderShipmentState => {
-  const shipments = listShipments({ orderId: order.id });
+export const getOrderShipmentState = async (order: Order): Promise<OrderShipmentState> => {
+  const shipments = await listShipments({ orderId: order.id });
   const summary = buildFulfillmentSummary(
     order.lines,
     shipments.map((shipment) => ({
@@ -230,33 +229,36 @@ const cleanTrackingUrl = (value: string | null | undefined): string | null => {
   return parsed.toString();
 };
 
-const recomputeOrderFulfillmentInTransaction = (
-  db: DatabaseSync,
+const recomputeOrderFulfillmentInTransaction = async (
+  db: Db,
   orderId: string,
   options?: { actor?: string | undefined; now?: Date | undefined },
-): Order | null => {
-  const order = getOrder(orderId);
+): Promise<Order | null> => {
+  const order = await getOrder(orderId);
   if (!order) return null;
-  const state = getOrderShipmentState(order);
-  const row = db.prepare("SELECT fulfilled_by_shipments FROM orders WHERE id = ?").get(orderId) as
-    { fulfilled_by_shipments: number | null } | undefined;
+  const state = await getOrderShipmentState(order);
+  const row = await db
+    .prepare("SELECT fulfilled_by_shipments FROM orders WHERE id = ?")
+    .get<{ fulfilled_by_shipments: number | null }>(orderId);
   const autoFulfilled = Number(row?.fulfilled_by_shipments ?? 0) === 1;
   const actor = options?.actor ?? "system";
   const timestamp = (options?.now ?? new Date()).toISOString();
 
   if (state.summary.allShipped) {
     if (order.status === "paid") {
-      db.prepare(
-        "UPDATE orders SET status = 'fulfilled', fulfilled_by_shipments = 1, updated_at = ? WHERE id = ?",
-      ).run(timestamp, orderId);
-      recordAudit({
+      await db
+        .prepare(
+          "UPDATE orders SET status = 'fulfilled', fulfilled_by_shipments = 1, updated_at = ? WHERE id = ?",
+        )
+        .run(timestamp, orderId);
+      await recordAudit({
         actor,
         action: "order.status.fulfilled",
         entity: "order",
         entityId: orderId,
         details: { automatic: true },
       });
-      recordOrderEvent(
+      await recordOrderEvent(
         {
           orderId,
           type: "order_fulfilled",
@@ -270,17 +272,19 @@ const recomputeOrderFulfillmentInTransaction = (
       );
     }
   } else if (order.status === "fulfilled" && autoFulfilled) {
-    db.prepare(
-      "UPDATE orders SET status = 'paid', fulfilled_by_shipments = 0, updated_at = ? WHERE id = ?",
-    ).run(timestamp, orderId);
-    recordAudit({
+    await db
+      .prepare(
+        "UPDATE orders SET status = 'paid', fulfilled_by_shipments = 0, updated_at = ? WHERE id = ?",
+      )
+      .run(timestamp, orderId);
+    await recordAudit({
       actor,
       action: "order.status.paid",
       entity: "order",
       entityId: orderId,
       details: { automatic: true, reason: "shipments_incomplete" },
     });
-    recordOrderEvent(
+    await recordOrderEvent(
       {
         orderId,
         type: "status_paid",
@@ -296,7 +300,7 @@ const recomputeOrderFulfillmentInTransaction = (
   return getOrder(orderId);
 };
 
-export const createShipment = (input: {
+export const createShipment = async (input: {
   orderId: string;
   items: Array<{ lineIndex: number; quantity: number }>;
   carrier: string;
@@ -308,7 +312,7 @@ export const createShipment = (input: {
   actor: string;
   origin?: string | undefined;
   now?: Date | undefined;
-}): Shipment => {
+}): Promise<Shipment> => {
   const db = openDb();
   const now = input.now ?? new Date();
   const timestamp = now.toISOString();
@@ -320,15 +324,15 @@ export const createShipment = (input: {
   const trackingUrl = cleanTrackingUrl(input.trackingUrl);
   const notes = (input.notes ?? "").trim().slice(0, 500);
 
-  return transaction(db, () => {
-    const order = getOrder(input.orderId);
+  return transaction(db, async () => {
+    const order = await getOrder(input.orderId);
     if (!order) throw new Error("Order not found.");
     if (!["paid", "fulfilled", "partially_refunded"].includes(order.status)) {
       throw new Error("Only paid orders can be fulfilled.");
     }
     if (input.items.length === 0) throw new Error("Select at least one item to ship.");
 
-    const state = getOrderShipmentState(order);
+    const state = await getOrderShipmentState(order);
     const seen = new Set<number>();
     const lines = input.items.map((requested) => {
       if (!Number.isInteger(requested.lineIndex) || !Number.isInteger(requested.quantity)) {
@@ -364,48 +368,51 @@ export const createShipment = (input: {
 
     const id = randomUUID();
     const reference = buildShipmentReference();
-    db.prepare(
-      `INSERT INTO shipments
-        (id, reference, order_id, carrier, service, tracking_number, tracking_url, status, notes, cancel_reason, shipped_at, delivered_at, cancelled_at, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, NULL, NULL, ?, ?, ?)`,
-    ).run(
-      id,
-      reference,
-      order.id,
-      carrier,
-      service,
-      trackingNumber,
-      trackingUrl,
-      status,
-      notes,
-      status === "shipped" ? timestamp : null,
-      input.actor,
-      timestamp,
-      timestamp,
-    );
-    const insertItem = db.prepare(
-      `INSERT INTO shipment_items
-        (id, shipment_id, order_id, line_index, line_key, product_id, sku, name, options, quantity, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    );
-    for (const line of lines) {
-      insertItem.run(
-        randomUUID(),
+    await db
+      .prepare(
+        `INSERT INTO shipments
+          (id, reference, order_id, carrier, service, tracking_number, tracking_url, status, notes, cancel_reason, shipped_at, delivered_at, cancelled_at, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, NULL, NULL, ?, ?, ?)`,
+      )
+      .run(
         id,
+        reference,
         order.id,
-        line.lineIndex,
-        line.lineKey,
-        line.productId,
-        line.sku,
-        line.name,
-        JSON.stringify(line.options),
-        line.quantity,
+        carrier,
+        service,
+        trackingNumber,
+        trackingUrl,
+        status,
+        notes,
+        status === "shipped" ? timestamp : null,
+        input.actor,
+        timestamp,
         timestamp,
       );
+    for (const line of lines) {
+      await db
+        .prepare(
+          `INSERT INTO shipment_items
+            (id, shipment_id, order_id, line_index, line_key, product_id, sku, name, options, quantity, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          randomUUID(),
+          id,
+          order.id,
+          line.lineIndex,
+          line.lineKey,
+          line.productId,
+          line.sku,
+          line.name,
+          JSON.stringify(line.options),
+          line.quantity,
+          timestamp,
+        );
     }
 
     const itemCount = lines.reduce((sum, line) => sum + line.quantity, 0);
-    recordAudit({
+    await recordAudit({
       actor: input.actor,
       action: status === "shipped" ? "shipment.shipped" : "shipment.created",
       entity: "shipment",
@@ -425,7 +432,7 @@ export const createShipment = (input: {
       },
     });
     if (status === "shipped") {
-      recordOrderEvent(
+      await recordOrderEvent(
         {
           orderId: order.id,
           type: "shipment_shipped",
@@ -449,7 +456,7 @@ export const createShipment = (input: {
         db,
       );
     } else {
-      recordOrderEvent(
+      await recordOrderEvent(
         {
           orderId: order.id,
           type: "shipment_created",
@@ -463,13 +470,13 @@ export const createShipment = (input: {
       );
     }
 
-    const shipment = getShipment(id)!;
+    const shipment = (await getShipment(id))!;
     if (status === "shipped") {
-      recomputeOrderFulfillmentInTransaction(db, order.id, { actor: input.actor, now });
-      const refreshed = getOrder(order.id)!;
-      const after = getOrderShipmentState(refreshed);
+      await recomputeOrderFulfillmentInTransaction(db, order.id, { actor: input.actor, now });
+      const refreshed = (await getOrder(order.id))!;
+      const after = await getOrderShipmentState(refreshed);
       const remainingItems = Math.max(0, after.summary.totalOrdered - after.summary.totalShipped);
-      enqueueShipmentShippedInTransaction(db, refreshed, shipmentEmailInfo(shipment), {
+      await enqueueShipmentShippedInTransaction(db, refreshed, shipmentEmailInfo(shipment), {
         remainingItems,
         origin: input.origin,
         now,
@@ -479,7 +486,7 @@ export const createShipment = (input: {
   });
 };
 
-export const markShipmentShipped = (
+export const markShipmentShipped = async (
   shipmentId: string,
   input: {
     carrier?: string | undefined;
@@ -491,12 +498,12 @@ export const markShipmentShipped = (
     origin?: string | undefined;
     now?: Date | undefined;
   },
-): Shipment => {
+): Promise<Shipment> => {
   const db = openDb();
   const now = input.now ?? new Date();
   const timestamp = now.toISOString();
-  return transaction(db, () => {
-    const existing = getShipment(shipmentId);
+  return transaction(db, async () => {
+    const existing = await getShipment(shipmentId);
     if (!existing) throw new Error("Shipment not found.");
     if (existing.status !== "pending") {
       throw new Error(
@@ -514,13 +521,15 @@ export const markShipmentShipped = (
       input.trackingUrl !== undefined ? cleanTrackingUrl(input.trackingUrl) : existing.trackingUrl;
     const notes = input.notes !== undefined ? input.notes.trim().slice(0, 500) : existing.notes;
 
-    db.prepare(
-      `UPDATE shipments
-       SET carrier = ?, service = ?, tracking_number = ?, tracking_url = ?, notes = ?, status = 'shipped', shipped_at = ?, updated_at = ?
-       WHERE id = ? AND status = 'pending'`,
-    ).run(carrier, service, trackingNumber, trackingUrl, notes, timestamp, timestamp, shipmentId);
+    await db
+      .prepare(
+        `UPDATE shipments
+         SET carrier = ?, service = ?, tracking_number = ?, tracking_url = ?, notes = ?, status = 'shipped', shipped_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .run(carrier, service, trackingNumber, trackingUrl, notes, timestamp, timestamp, shipmentId);
 
-    recordAudit({
+    await recordAudit({
       actor: input.actor,
       action: "shipment.shipped",
       entity: "shipment",
@@ -532,9 +541,9 @@ export const markShipmentShipped = (
         trackingNumber,
       },
     });
-    const shipment = getShipment(shipmentId)!;
+    const shipment = (await getShipment(shipmentId))!;
     const itemCount = shipment.items.reduce((sum, item) => sum + item.quantity, 0);
-    recordOrderEvent(
+    await recordOrderEvent(
       {
         orderId: existing.orderId,
         type: "shipment_shipped",
@@ -553,11 +562,14 @@ export const markShipmentShipped = (
       },
       db,
     );
-    recomputeOrderFulfillmentInTransaction(db, existing.orderId, { actor: input.actor, now });
-    const order = getOrder(existing.orderId)!;
-    const after = getOrderShipmentState(order);
+    await recomputeOrderFulfillmentInTransaction(db, existing.orderId, {
+      actor: input.actor,
+      now,
+    });
+    const order = (await getOrder(existing.orderId))!;
+    const after = await getOrderShipmentState(order);
     const remainingItems = Math.max(0, after.summary.totalOrdered - after.summary.totalShipped);
-    enqueueShipmentShippedInTransaction(db, order, shipmentEmailInfo(shipment), {
+    await enqueueShipmentShippedInTransaction(db, order, shipmentEmailInfo(shipment), {
       remainingItems,
       origin: input.origin,
       now,
@@ -566,19 +578,19 @@ export const markShipmentShipped = (
   });
 };
 
-export const markShipmentDelivered = (
+export const markShipmentDelivered = async (
   shipmentId: string,
   input: {
     actor: string;
     origin?: string | undefined;
     now?: Date | undefined;
   },
-): Shipment => {
+): Promise<Shipment> => {
   const db = openDb();
   const now = input.now ?? new Date();
   const timestamp = now.toISOString();
-  return transaction(db, () => {
-    const existing = getShipment(shipmentId);
+  return transaction(db, async () => {
+    const existing = await getShipment(shipmentId);
     if (!existing) throw new Error("Shipment not found.");
     if (existing.status === "cancelled") {
       throw new Error("Cancelled shipments cannot be marked as delivered.");
@@ -588,20 +600,22 @@ export const markShipmentDelivered = (
     }
     if (existing.status === "delivered") return existing;
 
-    db.prepare(
-      `UPDATE shipments SET status = 'delivered', delivered_at = ?, updated_at = ?
-       WHERE id = ? AND status = 'shipped'`,
-    ).run(timestamp, timestamp, shipmentId);
+    await db
+      .prepare(
+        `UPDATE shipments SET status = 'delivered', delivered_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'shipped'`,
+      )
+      .run(timestamp, timestamp, shipmentId);
 
-    recordAudit({
+    await recordAudit({
       actor: input.actor,
       action: "shipment.delivered",
       entity: "shipment",
       entityId: shipmentId,
       details: { orderId: existing.orderId, reference: existing.reference },
     });
-    const shipment = getShipment(shipmentId)!;
-    recordOrderEvent(
+    const shipment = (await getShipment(shipmentId))!;
+    await recordOrderEvent(
       {
         orderId: existing.orderId,
         type: "shipment_delivered",
@@ -613,9 +627,12 @@ export const markShipmentDelivered = (
       },
       db,
     );
-    recomputeOrderFulfillmentInTransaction(db, existing.orderId, { actor: input.actor, now });
-    const order = getOrder(existing.orderId)!;
-    enqueueShipmentDeliveredInTransaction(db, order, shipmentEmailInfo(shipment), {
+    await recomputeOrderFulfillmentInTransaction(db, existing.orderId, {
+      actor: input.actor,
+      now,
+    });
+    const order = (await getOrder(existing.orderId))!;
+    await enqueueShipmentDeliveredInTransaction(db, order, shipmentEmailInfo(shipment), {
       origin: input.origin,
       now,
     });
@@ -623,16 +640,16 @@ export const markShipmentDelivered = (
   });
 };
 
-export const cancelShipment = (
+export const cancelShipment = async (
   shipmentId: string,
   input: { reason: string; actor: string; now?: Date | undefined },
-): Shipment => {
+): Promise<Shipment> => {
   const db = openDb();
   const now = input.now ?? new Date();
   const timestamp = now.toISOString();
   const reason = input.reason.trim().slice(0, 300);
-  return transaction(db, () => {
-    const existing = getShipment(shipmentId);
+  return transaction(db, async () => {
+    const existing = await getShipment(shipmentId);
     if (!existing) throw new Error("Shipment not found.");
     if (existing.status === "cancelled") return existing;
     if (existing.status === "delivered") {
@@ -640,20 +657,22 @@ export const cancelShipment = (
     }
     const finalReason = reason || "Shipment cancelled";
 
-    db.prepare(
-      `UPDATE shipments
-       SET status = 'cancelled', cancel_reason = ?, cancelled_at = ?, updated_at = ?
-       WHERE id = ? AND status IN ('pending', 'shipped')`,
-    ).run(finalReason, timestamp, timestamp, shipmentId);
+    await db
+      .prepare(
+        `UPDATE shipments
+         SET status = 'cancelled', cancel_reason = ?, cancelled_at = ?, updated_at = ?
+         WHERE id = ? AND status IN ('pending', 'shipped')`,
+      )
+      .run(finalReason, timestamp, timestamp, shipmentId);
 
-    recordAudit({
+    await recordAudit({
       actor: input.actor,
       action: "shipment.cancelled",
       entity: "shipment",
       entityId: shipmentId,
       details: { orderId: existing.orderId, reference: existing.reference, reason: finalReason },
     });
-    recordOrderEvent(
+    await recordOrderEvent(
       {
         orderId: existing.orderId,
         type: "shipment_cancelled",
@@ -665,15 +684,18 @@ export const cancelShipment = (
       },
       db,
     );
-    recomputeOrderFulfillmentInTransaction(db, existing.orderId, { actor: input.actor, now });
-    return getShipment(shipmentId)!;
+    await recomputeOrderFulfillmentInTransaction(db, existing.orderId, {
+      actor: input.actor,
+      now,
+    });
+    return (await getShipment(shipmentId))!;
   });
 };
 
-const refundedReturnQuantities = (db: DatabaseSync, orderId: string): Map<string, number> => {
-  const rows = db
+const refundedReturnQuantities = async (db: Db, orderId: string): Promise<Map<string, number>> => {
+  const rows = await db
     .prepare("SELECT items FROM returns WHERE order_id = ? AND status = 'refunded'")
-    .all(orderId) as Array<{ items: string }>;
+    .all<{ items: string }>(orderId);
   const quantities = new Map<string, number>();
   for (const row of rows) {
     let items: Array<{
@@ -712,7 +734,7 @@ export const cancelOrderWithRestock = async (input: {
   now?: Date | undefined;
 }): Promise<CancelOrderResult> => {
   const db = getDb();
-  const order = getOrder(input.orderId);
+  const order = await getOrder(input.orderId);
   if (!order) throw new Error("Order not found.");
   const reason = input.reason.trim().slice(0, 300);
   if (reason.length < 3) {
@@ -721,7 +743,7 @@ export const cancelOrderWithRestock = async (input: {
   if (order.status === "cancelled") throw new Error("This order is already cancelled.");
 
   if (["pending", "failed", "expired"].includes(order.status)) {
-    const updated = setOrderStatus(order.id, "cancelled", reason, {
+    const updated = await setOrderStatus(order.id, "cancelled", reason, {
       actor: input.actor,
       details: { from: order.status, restock: false },
       now: input.now,
@@ -738,7 +760,7 @@ export const cancelOrderWithRestock = async (input: {
   }
 
   const returns = await import("./returns.server");
-  const refundable = returns.getRefundableAmount(order.id);
+  const refundable = await returns.getRefundableAmount(order.id);
   if (refundable <= 0) {
     throw new Error("This order has no refundable balance remaining to cancel.");
   }
@@ -754,20 +776,22 @@ export const cancelOrderWithRestock = async (input: {
   const now = input.now ?? new Date();
   const timestamp = now.toISOString();
 
-  const result = transaction(db, () => {
+  const result = await transaction(db, async () => {
     const fromStatus = order.status;
-    const openShipments = db
+    const openShipments = await db
       .prepare(
         "SELECT id, reference FROM shipments WHERE order_id = ? AND status IN ('pending', 'shipped') ORDER BY created_at ASC",
       )
-      .all(order.id) as Array<{ id: string; reference: string }>;
+      .all<{ id: string; reference: string }>(order.id);
     for (const shipment of openShipments) {
-      db.prepare(
-        `UPDATE shipments
-         SET status = 'cancelled', cancel_reason = ?, cancelled_at = ?, updated_at = ?
-         WHERE id = ? AND status IN ('pending', 'shipped')`,
-      ).run(`Order cancelled: ${reason}`, timestamp, timestamp, shipment.id);
-      recordOrderEvent(
+      await db
+        .prepare(
+          `UPDATE shipments
+           SET status = 'cancelled', cancel_reason = ?, cancelled_at = ?, updated_at = ?
+           WHERE id = ? AND status IN ('pending', 'shipped')`,
+        )
+        .run(`Order cancelled: ${reason}`, timestamp, timestamp, shipment.id);
+      await recordOrderEvent(
         {
           orderId: order.id,
           type: "shipment_cancelled",
@@ -783,13 +807,14 @@ export const cancelOrderWithRestock = async (input: {
 
     let restockedQuantity = 0;
     if (restock) {
-      const alreadyRestocked = refundedReturnQuantities(db, order.id);
-      order.lines.forEach((line, lineIndex) => {
+      const alreadyRestocked = await refundedReturnQuantities(db, order.id);
+      for (let lineIndex = 0; lineIndex < order.lines.length; lineIndex += 1) {
+        const line = order.lines[lineIndex]!;
         const key = orderLineKey(line);
         const returned = alreadyRestocked.get(key) ?? 0;
         const quantity = line.quantity - returned;
-        if (quantity <= 0) return;
-        const movement = applyInventoryMovement(db, {
+        if (quantity <= 0) continue;
+        const movement = await applyInventoryMovement(db, {
           productId: line.productId,
           sku: line.sku,
           delta: quantity,
@@ -801,14 +826,16 @@ export const cancelOrderWithRestock = async (input: {
           idempotencyKey: `order:${order.id}:cancel_restock:${lineIndex}`,
         });
         if (movement) restockedQuantity += quantity;
-      });
+      }
     }
 
-    db.prepare(
-      "UPDATE orders SET status = 'cancelled', fulfilled_by_shipments = 0, updated_at = ? WHERE id = ?",
-    ).run(timestamp, order.id);
+    await db
+      .prepare(
+        "UPDATE orders SET status = 'cancelled', fulfilled_by_shipments = 0, updated_at = ? WHERE id = ?",
+      )
+      .run(timestamp, order.id);
 
-    recordAudit({
+    await recordAudit({
       actor: input.actor,
       action: "order.cancelled",
       entity: "order",
@@ -823,7 +850,7 @@ export const cancelOrderWithRestock = async (input: {
         cancelledShipments: openShipments.length,
       },
     });
-    recordOrderEvent(
+    await recordOrderEvent(
       {
         orderId: order.id,
         type: "order_cancelled",
@@ -842,8 +869,8 @@ export const cancelOrderWithRestock = async (input: {
       db,
     );
 
-    const updated = getOrder(order.id)!;
-    enqueueOrderCancelledInTransaction(
+    const updated = (await getOrder(order.id))!;
+    await enqueueOrderCancelledInTransaction(
       db,
       updated,
       { reason, refundAmount: refundable, restocked: restock },

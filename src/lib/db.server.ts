@@ -1,21 +1,195 @@
-import { mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import phase1CatalogueInventorySql from "../../drizzle/0000_lazy_sentinels.sql?raw";
-import stockReservationsSql from "../../drizzle/0001_stock_reservations.sql?raw";
-import catalogueMediaSql from "../../drizzle/0002_catalogue_media.sql?raw";
-import shippingTaxInvoicesSql from "../../drizzle/0003_shipping_tax_invoices.sql?raw";
-import fulfillmentNotificationsAuthSql from "../../drizzle/0004_fulfillment_notifications_auth.sql?raw";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { Pool, type PoolClient } from "pg";
 import { stockCategories } from "./catalog-meta";
 import { shopProducts } from "./shop-data";
 import { stockProductRows } from "./stock-catalogue";
 
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS orders (
+export const nowIso = () => new Date().toISOString();
+
+export type SqlResult = {
+  rows: Array<Record<string, unknown>>;
+  rowCount: number;
+};
+
+export type SqlExecutor = {
+  query(sql: string, params?: unknown[]): Promise<SqlResult>;
+};
+
+export type DbStatement = {
+  get<T = Record<string, unknown>>(...params: unknown[]): Promise<T | undefined>;
+  all<T = Record<string, unknown>>(...params: unknown[]): Promise<T[]>;
+  run(...params: unknown[]): Promise<{ changes: number }>;
+};
+
+export type Db = {
+  prepare(sql: string): DbStatement;
+};
+
+const placeholders = new Map<string, string>();
+
+/**
+ * The application's SQL is written with `?` placeholders (inherited from the
+ * SQLite build). Translate them to Postgres `$n` placeholders while skipping
+ * single-quoted literals, double-quoted identifiers and comments.
+ */
+const toPgSql = (sql: string): string => {
+  const cached = placeholders.get(sql);
+  if (cached) return cached;
+  let out = "";
+  let index = 0;
+  let param = 0;
+  const length = sql.length;
+  while (index < length) {
+    const char = sql[index]!;
+    if (char === "'" || char === '"') {
+      const quote = char;
+      out += char;
+      index += 1;
+      while (index < length) {
+        const current = sql[index]!;
+        out += current;
+        index += 1;
+        if (current === quote) {
+          if (sql[index] === quote) {
+            out += quote;
+            index += 1;
+          } else {
+            break;
+          }
+        }
+      }
+      continue;
+    }
+    if (char === "-" && sql[index + 1] === "-") {
+      const end = sql.indexOf("\n", index);
+      const stop = end === -1 ? length : end;
+      out += sql.slice(index, stop);
+      index = stop;
+      continue;
+    }
+    if (char === "?") {
+      param += 1;
+      out += `$${param}`;
+      index += 1;
+      continue;
+    }
+    out += char;
+    index += 1;
+  }
+  if (placeholders.size < 4000) placeholders.set(sql, out);
+  return out;
+};
+
+const SHIPPING_SEED_VERSION = "1";
+const CATALOGUE_SEED_VERSION = "1";
+const INIT_LOCK_ID = 782341;
+
+const SCHEMA_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'customer',
+    status TEXT NOT NULL DEFAULT 'active',
+    stripe_customer_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    last_login_at TEXT,
+    email_verified_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS users_role_idx ON users (role)`,
+  `CREATE TABLE IF NOT EXISTS categories (
+    slug TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    blurb TEXT NOT NULL DEFAULT '',
+    image TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS products (
+    id TEXT PRIMARY KEY,
+    sku TEXT NOT NULL UNIQUE,
+    slug TEXT NOT NULL,
+    name TEXT NOT NULL,
+    category_slug TEXT NOT NULL REFERENCES categories(slug),
+    description TEXT NOT NULL DEFAULT '',
+    price_minor INTEGER NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'AED',
+    image TEXT NOT NULL DEFAULT '',
+    options TEXT NOT NULL DEFAULT '[]',
+    specs TEXT NOT NULL DEFAULT '[]',
+    rating DOUBLE PRECISION NOT NULL DEFAULT 0,
+    reviews INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS products_category_idx ON products (category_slug)`,
+  `CREATE INDEX IF NOT EXISTS products_status_idx ON products (status)`,
+  `CREATE INDEX IF NOT EXISTS products_name_idx ON products (name)`,
+  `CREATE TABLE IF NOT EXISTS inventory_levels (
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    warehouse TEXT NOT NULL DEFAULT 'main',
+    sku TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 0,
+    reserved INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (product_id, warehouse)
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS inventory_levels_sku_warehouse_idx ON inventory_levels (sku, warehouse)`,
+  `CREATE INDEX IF NOT EXISTS inventory_levels_sku_idx ON inventory_levels (sku)`,
+  `CREATE TABLE IF NOT EXISTS inventory_ledger (
+    id TEXT PRIMARY KEY,
+    seq BIGSERIAL,
+    product_id TEXT NOT NULL,
+    sku TEXT NOT NULL,
+    warehouse TEXT NOT NULL DEFAULT 'main',
+    delta INTEGER NOT NULL,
+    reserved_delta INTEGER NOT NULL DEFAULT 0,
+    balance_after INTEGER NOT NULL,
+    available_after INTEGER NOT NULL DEFAULT 0,
+    reason TEXT NOT NULL,
+    reference_type TEXT,
+    reference_id TEXT,
+    order_id TEXT,
+    actor TEXT,
+    idempotency_key TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS inventory_ledger_idempotency_key_unique ON inventory_ledger (idempotency_key)`,
+  `CREATE INDEX IF NOT EXISTS inventory_ledger_product_idx ON inventory_ledger (product_id)`,
+  `CREATE INDEX IF NOT EXISTS inventory_ledger_sku_idx ON inventory_ledger (sku)`,
+  `CREATE INDEX IF NOT EXISTS inventory_ledger_created_at_idx ON inventory_ledger (created_at)`,
+  `CREATE INDEX IF NOT EXISTS inventory_ledger_order_idx ON inventory_ledger (order_id)`,
+  `CREATE TABLE IF NOT EXISTS inventory_reservations (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    sku TEXT NOT NULL,
+    warehouse TEXT NOT NULL DEFAULT 'main',
+    quantity INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS inventory_reservations_order_product_idx ON inventory_reservations (order_id, product_id, warehouse)`,
+  `CREATE INDEX IF NOT EXISTS inventory_reservations_order_idx ON inventory_reservations (order_id)`,
+  `CREATE INDEX IF NOT EXISTS inventory_reservations_status_expires_idx ON inventory_reservations (status, expires_at)`,
+  `CREATE INDEX IF NOT EXISTS inventory_reservations_product_idx ON inventory_reservations (product_id, warehouse)`,
+  `CREATE TABLE IF NOT EXISTS orders (
     id TEXT PRIMARY KEY,
     reference TEXT NOT NULL UNIQUE,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL,
     payment_mode TEXT NOT NULL,
     payment_ref TEXT,
@@ -36,13 +210,13 @@ const SCHEMA = `
     user_id TEXT,
     ip TEXT,
     customer TEXT NOT NULL,
-    lines TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS orders_payment_ref_idx ON orders (payment_ref);
-  CREATE INDEX IF NOT EXISTS orders_created_at_idx ON orders (created_at);
-  CREATE INDEX IF NOT EXISTS orders_status_idx ON orders (status);
-
-  CREATE TABLE IF NOT EXISTS payments (
+    lines TEXT NOT NULL,
+    fulfilled_by_shipments INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS orders_payment_ref_idx ON orders (payment_ref)`,
+  `CREATE INDEX IF NOT EXISTS orders_created_at_idx ON orders (created_at)`,
+  `CREATE INDEX IF NOT EXISTS orders_status_idx ON orders (status)`,
+  `CREATE TABLE IF NOT EXISTS payments (
     id TEXT PRIMARY KEY,
     order_id TEXT NOT NULL REFERENCES orders(id),
     provider TEXT NOT NULL,
@@ -51,10 +225,9 @@ const SCHEMA = `
     currency TEXT NOT NULL,
     status TEXT NOT NULL,
     created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS payments_order_idx ON payments (order_id);
-
-  CREATE TABLE IF NOT EXISTS audit_logs (
+  )`,
+  `CREATE INDEX IF NOT EXISTS payments_order_idx ON payments (order_id)`,
+  `CREATE TABLE IF NOT EXISTS audit_logs (
     id TEXT PRIMARY KEY,
     actor TEXT NOT NULL,
     action TEXT NOT NULL,
@@ -62,43 +235,25 @@ const SCHEMA = `
     entity_id TEXT,
     details TEXT,
     created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS audit_logs_entity_idx ON audit_logs (entity, entity_id);
-
-  CREATE TABLE IF NOT EXISTS webhook_events (
+  )`,
+  `CREATE INDEX IF NOT EXISTS audit_logs_entity_idx ON audit_logs (entity, entity_id)`,
+  `CREATE TABLE IF NOT EXISTS webhook_events (
     provider TEXT NOT NULL,
     event_id TEXT NOT NULL,
     type TEXT NOT NULL,
     processed_at TEXT NOT NULL,
     PRIMARY KEY (provider, event_id)
-  );
-
-  CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    email TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    name TEXT NOT NULL,
-    phone TEXT NOT NULL DEFAULT '',
-    role TEXT NOT NULL DEFAULT 'customer',
-    status TEXT NOT NULL DEFAULT 'active',
-    stripe_customer_id TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    last_login_at TEXT
-  );
-  CREATE INDEX IF NOT EXISTS users_role_idx ON users (role);
-
-  CREATE TABLE IF NOT EXISTS sessions (
+  )`,
+  `CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
     ip TEXT,
     user_agent TEXT
-  );
-  CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id);
-
-  CREATE TABLE IF NOT EXISTS addresses (
+  )`,
+  `CREATE INDEX IF NOT EXISTS sessions_user_idx ON sessions (user_id)`,
+  `CREATE TABLE IF NOT EXISTS addresses (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     label TEXT NOT NULL DEFAULT 'Home',
@@ -109,10 +264,9 @@ const SCHEMA = `
     country TEXT NOT NULL DEFAULT 'United Arab Emirates',
     is_default INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS addresses_user_idx ON addresses (user_id);
-
-  CREATE TABLE IF NOT EXISTS promotions (
+  )`,
+  `CREATE INDEX IF NOT EXISTS addresses_user_idx ON addresses (user_id)`,
+  `CREATE TABLE IF NOT EXISTS promotions (
     id TEXT PRIMARY KEY,
     code TEXT UNIQUE,
     name TEXT NOT NULL,
@@ -131,20 +285,18 @@ const SCHEMA = `
     active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS promotion_redemptions (
+  )`,
+  `CREATE TABLE IF NOT EXISTS promotion_redemptions (
     id TEXT PRIMARY KEY,
     promotion_id TEXT NOT NULL REFERENCES promotions(id) ON DELETE CASCADE,
     order_id TEXT,
     customer_email TEXT,
     discount INTEGER NOT NULL,
     created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS promotion_redemptions_promo_idx ON promotion_redemptions (promotion_id);
-  CREATE INDEX IF NOT EXISTS promotion_redemptions_email_idx ON promotion_redemptions (customer_email);
-
-  CREATE TABLE IF NOT EXISTS returns (
+  )`,
+  `CREATE INDEX IF NOT EXISTS promotion_redemptions_promo_idx ON promotion_redemptions (promotion_id)`,
+  `CREATE INDEX IF NOT EXISTS promotion_redemptions_email_idx ON promotion_redemptions (customer_email)`,
+  `CREATE TABLE IF NOT EXISTS returns (
     id TEXT PRIMARY KEY,
     reference TEXT NOT NULL UNIQUE,
     order_id TEXT NOT NULL REFERENCES orders(id),
@@ -156,10 +308,9 @@ const SCHEMA = `
     admin_note TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS returns_order_idx ON returns (order_id);
-
-  CREATE TABLE IF NOT EXISTS refunds (
+  )`,
+  `CREATE INDEX IF NOT EXISTS returns_order_idx ON returns (order_id)`,
+  `CREATE TABLE IF NOT EXISTS refunds (
     id TEXT PRIMARY KEY,
     return_id TEXT REFERENCES returns(id),
     order_id TEXT NOT NULL REFERENCES orders(id),
@@ -171,10 +322,9 @@ const SCHEMA = `
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS refunds_order_idx ON refunds (order_id);
-
-  CREATE TABLE IF NOT EXISTS disputes (
+  )`,
+  `CREATE INDEX IF NOT EXISTS refunds_order_idx ON refunds (order_id)`,
+  `CREATE TABLE IF NOT EXISTS disputes (
     id TEXT PRIMARY KEY,
     order_id TEXT,
     payment_intent TEXT,
@@ -186,9 +336,8 @@ const SCHEMA = `
     evidence_due_by TEXT,
     opened_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS payment_methods (
+  )`,
+  `CREATE TABLE IF NOT EXISTS payment_methods (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     provider TEXT NOT NULL DEFAULT 'stripe',
@@ -199,10 +348,9 @@ const SCHEMA = `
     exp_year INTEGER,
     is_default INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS payment_methods_user_idx ON payment_methods (user_id);
-
-  CREATE TABLE IF NOT EXISTS fraud_flags (
+  )`,
+  `CREATE INDEX IF NOT EXISTS payment_methods_user_idx ON payment_methods (user_id)`,
+  `CREATE TABLE IF NOT EXISTS fraud_flags (
     id TEXT PRIMARY KEY,
     order_id TEXT,
     email TEXT,
@@ -211,52 +359,196 @@ const SCHEMA = `
     decision TEXT NOT NULL,
     reasons TEXT NOT NULL,
     created_at TEXT NOT NULL
-  );
-`;
-
-const ORDER_COLUMNS: Record<string, string> = {
-  updated_at: "TEXT NOT NULL DEFAULT ''",
-  payment_intent: "TEXT",
-  discount: "INTEGER NOT NULL DEFAULT 0",
-  shipping_rate_id: "TEXT",
-  shipping_name: "TEXT",
-  shipping_amount: "INTEGER NOT NULL DEFAULT 0",
-  tax_rate_bp: "INTEGER NOT NULL DEFAULT 0",
-  tax_amount: "INTEGER NOT NULL DEFAULT 0",
-  tax_inclusive: "INTEGER NOT NULL DEFAULT 0",
-  taxable_amount: "INTEGER NOT NULL DEFAULT 0",
-  promo_code: "TEXT",
-  promo_name: "TEXT",
-  applied_promotions: "TEXT NOT NULL DEFAULT '[]'",
-  user_id: "TEXT",
-  ip: "TEXT",
-};
-
-type DbGlobal = typeof globalThis & { __aldohaDb?: DatabaseSync | undefined };
-
-export const nowIso = () => new Date().toISOString();
-
-export const transaction = <T>(db: DatabaseSync, fn: () => T): T => {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const result = fn();
-    db.exec("COMMIT");
-    return result;
-  } catch (error) {
-    db.exec("ROLLBACK");
-    throw error;
-  }
-};
-
-const DATA_MIGRATIONS = [
-  { id: "0000_lazy_sentinels", sql: phase1CatalogueInventorySql },
-  { id: "0001_stock_reservations", sql: stockReservationsSql },
-  { id: "0002_catalogue_media", sql: catalogueMediaSql },
-  { id: "0003_shipping_tax_invoices", sql: shippingTaxInvoicesSql },
-  { id: "0004_fulfillment_notifications_auth", sql: fulfillmentNotificationsAuthSql },
+  )`,
+  `CREATE TABLE IF NOT EXISTS media_assets (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL UNIQUE,
+    original_name TEXT NOT NULL,
+    url TEXT NOT NULL UNIQUE,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    alt_text TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    created_by TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS media_assets_created_at_idx ON media_assets (created_at)`,
+  `CREATE TABLE IF NOT EXISTS shipping_zones (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    countries TEXT NOT NULL DEFAULT '[]',
+    emirates TEXT NOT NULL DEFAULT '[]',
+    priority INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS shipping_rates (
+    id TEXT PRIMARY KEY,
+    zone_id TEXT NOT NULL REFERENCES shipping_zones(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    amount_minor INTEGER NOT NULL DEFAULT 0,
+    per_item INTEGER NOT NULL DEFAULT 0,
+    free_threshold_minor INTEGER,
+    min_days INTEGER,
+    max_days INTEGER,
+    active INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS shipping_rates_zone_idx ON shipping_rates (zone_id)`,
+  `CREATE TABLE IF NOT EXISTS invoices (
+    id TEXT PRIMARY KEY,
+    number TEXT NOT NULL UNIQUE,
+    order_id TEXT NOT NULL UNIQUE,
+    order_reference TEXT NOT NULL,
+    issued_at TEXT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'AED',
+    seller TEXT NOT NULL,
+    buyer TEXT NOT NULL,
+    lines TEXT NOT NULL,
+    subtotal INTEGER NOT NULL DEFAULT 0,
+    discount INTEGER NOT NULL DEFAULT 0,
+    shipping_name TEXT,
+    shipping_amount INTEGER NOT NULL DEFAULT 0,
+    tax_rate_bp INTEGER NOT NULL DEFAULT 0,
+    tax_inclusive INTEGER NOT NULL DEFAULT 0,
+    taxable_amount INTEGER NOT NULL DEFAULT 0,
+    tax_amount INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    payment_reference TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS invoices_issued_idx ON invoices (issued_at)`,
+  `CREATE TABLE IF NOT EXISTS credit_notes (
+    id TEXT PRIMARY KEY,
+    number TEXT NOT NULL UNIQUE,
+    invoice_id TEXT NOT NULL REFERENCES invoices(id),
+    invoice_number TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    order_reference TEXT NOT NULL,
+    refund_id TEXT NOT NULL UNIQUE,
+    issued_at TEXT NOT NULL,
+    currency TEXT NOT NULL DEFAULT 'AED',
+    seller TEXT NOT NULL,
+    buyer TEXT NOT NULL,
+    lines TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    tax_rate_bp INTEGER NOT NULL DEFAULT 0,
+    taxable_amount INTEGER NOT NULL DEFAULT 0,
+    tax_amount INTEGER NOT NULL DEFAULT 0,
+    total INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS credit_notes_order_idx ON credit_notes (order_id)`,
+  `CREATE INDEX IF NOT EXISTS credit_notes_invoice_idx ON credit_notes (invoice_id)`,
+  `CREATE INDEX IF NOT EXISTS credit_notes_issued_idx ON credit_notes (issued_at)`,
+  `CREATE TABLE IF NOT EXISTS document_sequences (
+    kind TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    last_sequence INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, year)
+  )`,
+  `CREATE TABLE IF NOT EXISTS shipments (
+    id TEXT PRIMARY KEY,
+    reference TEXT NOT NULL UNIQUE,
+    order_id TEXT NOT NULL REFERENCES orders(id),
+    carrier TEXT NOT NULL DEFAULT '',
+    service TEXT NOT NULL DEFAULT '',
+    tracking_number TEXT,
+    tracking_url TEXT,
+    status TEXT NOT NULL DEFAULT 'pending',
+    notes TEXT NOT NULL DEFAULT '',
+    cancel_reason TEXT NOT NULL DEFAULT '',
+    shipped_at TEXT,
+    delivered_at TEXT,
+    cancelled_at TEXT,
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    seq BIGSERIAL
+  )`,
+  `CREATE INDEX IF NOT EXISTS shipments_order_idx ON shipments (order_id)`,
+  `CREATE INDEX IF NOT EXISTS shipments_status_idx ON shipments (status)`,
+  `CREATE INDEX IF NOT EXISTS shipments_created_at_idx ON shipments (created_at)`,
+  `CREATE TABLE IF NOT EXISTS shipment_items (
+    id TEXT PRIMARY KEY,
+    shipment_id TEXT NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+    order_id TEXT NOT NULL REFERENCES orders(id),
+    line_index INTEGER NOT NULL,
+    line_key TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    sku TEXT NOT NULL,
+    name TEXT NOT NULL,
+    options TEXT NOT NULL DEFAULT '{}',
+    quantity INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    seq BIGSERIAL
+  )`,
+  `CREATE INDEX IF NOT EXISTS shipment_items_shipment_idx ON shipment_items (shipment_id)`,
+  `CREATE INDEX IF NOT EXISTS shipment_items_order_idx ON shipment_items (order_id)`,
+  `CREATE INDEX IF NOT EXISTS shipment_items_line_idx ON shipment_items (order_id, line_key)`,
+  `CREATE TABLE IF NOT EXISTS order_events (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES orders(id),
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    metadata TEXT NOT NULL DEFAULT '{}',
+    visible_to_customer INTEGER NOT NULL DEFAULT 1,
+    actor TEXT,
+    created_at TEXT NOT NULL,
+    seq BIGSERIAL
+  )`,
+  `CREATE INDEX IF NOT EXISTS order_events_order_idx ON order_events (order_id, created_at)`,
+  `CREATE TABLE IF NOT EXISTS email_outbox (
+    id TEXT PRIMARY KEY,
+    template TEXT NOT NULL,
+    to_email TEXT NOT NULL,
+    to_name TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL,
+    html TEXT NOT NULL,
+    text TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    provider TEXT NOT NULL DEFAULT 'resend',
+    provider_message_id TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 5,
+    last_error TEXT,
+    next_attempt_at TEXT NOT NULL,
+    dedupe_key TEXT UNIQUE,
+    order_id TEXT,
+    user_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    sent_at TEXT,
+    seq BIGSERIAL
+  )`,
+  `CREATE INDEX IF NOT EXISTS email_outbox_status_idx ON email_outbox (status, next_attempt_at)`,
+  `CREATE INDEX IF NOT EXISTS email_outbox_order_idx ON email_outbox (order_id)`,
+  `CREATE INDEX IF NOT EXISTS email_outbox_created_at_idx ON email_outbox (created_at)`,
+  `CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    requested_ip TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx ON password_reset_tokens (user_id)`,
+  `CREATE TABLE IF NOT EXISTS email_verification_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS email_verification_tokens_user_idx ON email_verification_tokens (user_id)`,
 ];
-const CATALOGUE_SEED_VERSION = "1";
-const SHIPPING_SEED_VERSION = "1";
 
 const DEFAULT_SHIPPING_ZONES = [
   {
@@ -329,134 +621,114 @@ const DEFAULT_SHIPPING_RATES = [
   },
 ] as const;
 
-const migrate = (db: DatabaseSync) => {
-  db.exec("DROP TABLE IF EXISTS loyalty_ledger;");
-  const columns = new Set(
-    (db.prepare("PRAGMA table_info(orders)").all() as Array<{ name: string }>).map((c) => c.name),
-  );
-  for (const [name, definition] of Object.entries(ORDER_COLUMNS)) {
-    if (!columns.has(name)) db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${definition}`);
+const buildMultiRowInsert = (rows: unknown[][]): string => {
+  const width = rows[0]!.length;
+  const groups: string[] = [];
+  let counter = 1;
+  for (let row = 0; row < rows.length; row += 1) {
+    const values: string[] = [];
+    for (let column = 0; column < width; column += 1) values.push(`$${counter++}`);
+    groups.push(`(${values.join(", ")})`);
   }
-  if (columns.has("points_redeemed")) {
-    db.exec("ALTER TABLE orders DROP COLUMN points_redeemed;");
-  }
-  db.exec(
-    "UPDATE orders SET updated_at = created_at WHERE updated_at IS NULL OR updated_at = '';",
-  );
+  return groups.join(", ");
 };
 
-const applyDataMigrations = (db: DatabaseSync) => {
-  db.exec(
-    "CREATE TABLE IF NOT EXISTS _migrations (id TEXT PRIMARY KEY NOT NULL, applied_at TEXT NOT NULL);",
-  );
-  const applied = db.prepare("SELECT 1 AS found FROM _migrations WHERE id = ?");
-  for (const migration of DATA_MIGRATIONS) {
-    if (applied.get(migration.id)) continue;
-    transaction(db, () => {
-      db.exec(migration.sql);
-      db.prepare("INSERT INTO _migrations (id, applied_at) VALUES (?, ?)").run(
-        migration.id,
-        nowIso(),
-      );
-    });
+const chunk = <T>(items: T[], size: number): T[][] => {
+  const result: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    result.push(items.slice(index, index + size));
   }
+  return result;
 };
 
-const ensureCatalogueSeeded = (db: DatabaseSync) => {
-  const marker = db
-    .prepare("SELECT value FROM app_meta WHERE key = 'catalogue_seed_version'")
-    .get() as { value: string } | undefined;
-  if (marker?.value === CATALOGUE_SEED_VERSION) return;
+const ensureCatalogueSeeded = async (tx: SqlExecutor): Promise<void> => {
+  const marker = await tx.query("SELECT value FROM app_meta WHERE key = 'catalogue_seed_version'");
+  if (marker.rows[0]?.["value"] === CATALOGUE_SEED_VERSION) return;
 
-  transaction(db, () => {
-    const now = nowIso();
-    const upsertCategory = db.prepare(
+  const now = nowIso();
+  const categoryByTitle = new Map<string, string>();
+  for (let index = 0; index < stockCategories.length; index += 1) {
+    const category = stockCategories[index]!;
+    categoryByTitle.set(category.title, category.slug);
+    await tx.query(
       `INSERT INTO categories (slug, title, blurb, image, sort_order, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(slug) DO UPDATE SET
-         title = excluded.title,
-         blurb = excluded.blurb,
-         image = excluded.image,
-         sort_order = excluded.sort_order,
-         updated_at = excluded.updated_at`,
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       ON CONFLICT (slug) DO UPDATE SET
+         title = EXCLUDED.title,
+         blurb = EXCLUDED.blurb,
+         image = EXCLUDED.image,
+         sort_order = EXCLUDED.sort_order,
+         updated_at = EXCLUDED.updated_at`,
+      [category.slug, category.title, category.blurb, category.image, index, now, now],
     );
-    const categoryByTitle = new Map<string, string>();
-    stockCategories.forEach((category, index) => {
-      categoryByTitle.set(category.title, category.slug);
-      upsertCategory.run(
-        category.slug,
-        category.title,
-        category.blurb,
-        category.image,
-        index,
-        now,
-        now,
-      );
-    });
+  }
 
-    const insertProduct = db.prepare(
+  const stockBySku = new Map(stockProductRows.map(([, sku, stock]) => [sku, stock]));
+  const fallbackCategory = stockCategories[0]!.slug;
+  const productRows = shopProducts.map((product) => {
+    const categorySlug = categoryByTitle.get(product.category) ?? fallbackCategory;
+    return [
+      product.id,
+      product.sku,
+      product.slug,
+      product.name,
+      categorySlug,
+      product.description,
+      Math.round(product.price * 100),
+      product.currency,
+      product.image,
+      JSON.stringify(product.options),
+      JSON.stringify(product.specs),
+      product.rating,
+      product.reviews,
+      "active",
+      now,
+      now,
+    ];
+  });
+  for (const batch of chunk(productRows, 400)) {
+    await tx.query(
       `INSERT INTO products
         (id, sku, slug, name, category_slug, description, price_minor, currency, image, options, specs, rating, reviews, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-       ON CONFLICT(sku) DO NOTHING`,
+       VALUES ${buildMultiRowInsert(batch)}
+       ON CONFLICT (sku) DO NOTHING`,
+      batch.flat(),
     );
-    const insertLevel = db.prepare(
-      `INSERT INTO inventory_levels (product_id, warehouse, sku, quantity, reserved, updated_at)
-       VALUES (?, 'main', ?, ?, 0, ?)
-       ON CONFLICT(product_id, warehouse) DO NOTHING`,
-    );
-    const stockBySku = new Map(stockProductRows.map(([, sku, stock]) => [sku, stock]));
-    const fallbackCategory = stockCategories[0]!.slug;
+  }
 
-    for (const product of shopProducts) {
-      const categorySlug = categoryByTitle.get(product.category) ?? fallbackCategory;
-      insertProduct.run(
-        product.id,
-        product.sku,
-        product.slug,
-        product.name,
-        categorySlug,
-        product.description,
-        Math.round(product.price * 100),
-        product.currency,
-        product.image,
-        JSON.stringify(product.options),
-        JSON.stringify(product.specs),
-        product.rating,
-        product.reviews,
-        now,
-        now,
-      );
-      const stock = stockBySku.get(product.sku) ?? (product.inStock ? 1 : 0);
-      insertLevel.run(product.id, product.sku, stock, now);
-    }
-
-    db.prepare(
-      `INSERT INTO app_meta (key, value, updated_at)
-       VALUES ('catalogue_seed_version', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(CATALOGUE_SEED_VERSION, now);
+  const levelRows = shopProducts.map((product) => {
+    const stock = stockBySku.get(product.sku) ?? (product.inStock ? 1 : 0);
+    return [product.id, "main", product.sku, stock, 0, now];
   });
+  for (const batch of chunk(levelRows, 1000)) {
+    await tx.query(
+      `INSERT INTO inventory_levels (product_id, warehouse, sku, quantity, reserved, updated_at)
+       VALUES ${buildMultiRowInsert(batch)}
+       ON CONFLICT (product_id, warehouse) DO NOTHING`,
+      batch.flat(),
+    );
+  }
+
+  await tx.query(
+    `INSERT INTO app_meta (key, value, updated_at)
+     VALUES ('catalogue_seed_version', $1, $2)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+    [CATALOGUE_SEED_VERSION, now],
+  );
 };
 
-const ensureShippingSeeded = (db: DatabaseSync) => {
-  const marker = db
-    .prepare("SELECT value FROM app_meta WHERE key = 'shipping_seed_version'")
-    .get() as { value: string } | undefined;
-  if (marker?.value === SHIPPING_SEED_VERSION) return;
+const ensureShippingSeeded = async (tx: SqlExecutor): Promise<void> => {
+  const marker = await tx.query("SELECT value FROM app_meta WHERE key = 'shipping_seed_version'");
+  if (marker.rows[0]?.["value"] === SHIPPING_SEED_VERSION) return;
 
-  transaction(db, () => {
-    const now = nowIso();
-    const existing = db
-      .prepare("SELECT COUNT(*) AS n FROM shipping_zones")
-      .get() as { n: number };
-    if (Number(existing.n) === 0) {
-      const insertZone = db.prepare(
+  const now = nowIso();
+  const existing = await tx.query("SELECT COUNT(*) AS n FROM shipping_zones");
+  if (Number(existing.rows[0]?.["n"] ?? 0) === 0) {
+    for (const zone of DEFAULT_SHIPPING_ZONES) {
+      await tx.query(
         `INSERT INTO shipping_zones (id, name, countries, emirates, priority, active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
-      );
-      for (const zone of DEFAULT_SHIPPING_ZONES) {
-        insertZone.run(
+         VALUES ($1, $2, $3, $4, $5, 1, $6, $7)`,
+        [
           zone.id,
           zone.name,
           JSON.stringify(zone.countries),
@@ -464,15 +736,15 @@ const ensureShippingSeeded = (db: DatabaseSync) => {
           zone.priority,
           now,
           now,
-        );
-      }
-      const insertRate = db.prepare(
+        ],
+      );
+    }
+    for (const rate of DEFAULT_SHIPPING_RATES) {
+      await tx.query(
         `INSERT INTO shipping_rates
           (id, zone_id, name, description, amount_minor, per_item, free_threshold_minor, min_days, max_days, active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, 1, ?, ?, ?)`,
-      );
-      for (const rate of DEFAULT_SHIPPING_RATES) {
-        insertRate.run(
+         VALUES ($1, $2, $3, $4, $5, 0, $6, $7, $8, 1, $9, $10, $11)`,
+        [
           rate.id,
           rate.zoneId,
           rate.name,
@@ -484,91 +756,213 @@ const ensureShippingSeeded = (db: DatabaseSync) => {
           rate.sortOrder,
           now,
           now,
-        );
-      }
-    }
-    db.prepare(
-      `INSERT INTO app_meta (key, value, updated_at)
-       VALUES ('shipping_seed_version', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(SHIPPING_SEED_VERSION, now);
-  });
-};
-
-const migrateLegacyInventoryLogs = (db: DatabaseSync) => {
-  const legacy = db
-    .prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'inventory_logs'")
-    .get() as { found: number } | undefined;
-  if (!legacy) return;
-
-  transaction(db, () => {
-    const rows = db
-      .prepare(
-        "SELECT id, product_id, sku, delta, reason, order_id, created_at FROM inventory_logs ORDER BY created_at ASC, rowid ASC",
-      )
-      .all() as Array<{
-      id: string;
-      product_id: string;
-      sku: string;
-      delta: number;
-      reason: string;
-      order_id: string | null;
-      created_at: string;
-    }>;
-    const insertLedger = db.prepare(
-      `INSERT INTO inventory_ledger
-        (id, product_id, sku, warehouse, delta, reserved_delta, balance_after, available_after, reason, reference_type, reference_id, order_id, actor, idempotency_key, created_at)
-       VALUES (?, ?, ?, 'main', ?, 0, ?, ?, ?, 'legacy', NULL, ?, 'system', ?, ?)
-       ON CONFLICT(id) DO NOTHING`,
-    );
-    const running = new Map<string, number>();
-    for (const row of rows) {
-      const balance = (running.get(row.product_id) ?? 0) + Number(row.delta);
-      running.set(row.product_id, balance);
-      insertLedger.run(
-        row.id,
-        row.product_id,
-        row.sku,
-        Number(row.delta),
-        balance,
-        balance,
-        row.reason,
-        row.order_id,
-        `legacy:${row.id}`,
-        row.created_at,
+        ],
       );
     }
-    db.exec("DROP TABLE inventory_logs;");
+  }
+  await tx.query(
+    `INSERT INTO app_meta (key, value, updated_at)
+     VALUES ('shipping_seed_version', $1, $2)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+    [SHIPPING_SEED_VERSION, now],
+  );
+};
+
+type PoolGlobal = typeof globalThis & { __aldohaPool?: Pool | undefined };
+
+let testExecutor: SqlExecutor | null = null;
+let readyPromise: Promise<void> | null = null;
+const txStorage = new AsyncLocalStorage<SqlExecutor>();
+
+const isServerlessRuntime = (): boolean =>
+  Boolean(
+    process.env["NETLIFY"] ||
+      process.env["AWS_LAMBDA_FUNCTION_NAME"] ||
+      process.env["LAMBDA_TASK_ROOT"] ||
+      process.env["VERCEL"],
+  );
+
+const createPool = (): Pool => {
+  const connectionString = process.env["DATABASE_URL"]?.trim();
+  if (!connectionString) {
+    throw new Error(
+      "DATABASE_URL is not set. Add your Supabase Postgres connection string (use the transaction pooler URI on port 6543) to the environment.",
+    );
+  }
+  let ssl: boolean | { rejectUnauthorized: boolean } | undefined;
+  try {
+    const url = new URL(connectionString);
+    const sslMode = url.searchParams.get("sslmode");
+    if (sslMode === "disable") ssl = false;
+    else if (
+      sslMode ||
+      url.hostname.endsWith(".supabase.co") ||
+      url.hostname.endsWith(".supabase.com") ||
+      url.hostname.endsWith(".pooler.supabase.com")
+    ) {
+      ssl = { rejectUnauthorized: false };
+    }
+  } catch {
+    // Let pg parse the connection string itself.
+  }
+  return new Pool({
+    connectionString,
+    ssl,
+    max: isServerlessRuntime() ? 1 : 5,
+    idleTimeoutMillis: 10_000,
+    connectionTimeoutMillis: 15_000,
+    allowExitOnIdle: true,
   });
 };
 
-export const openDb = (): DatabaseSync => {
-  const globalDb = globalThis as DbGlobal;
-  if (globalDb.__aldohaDb) return globalDb.__aldohaDb;
-
-  const isVercel = Boolean(process.env["VERCEL"]);
-  const file =
-    process.env["ORDERS_DB_PATH"]?.trim() ||
-    (isVercel ? "/tmp/aldoha.sqlite" : resolve(process.cwd(), "data", "orders.sqlite"));
-  mkdirSync(dirname(file), { recursive: true });
-
-  const db = new DatabaseSync(file);
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-  db.exec(SCHEMA);
-  migrate(db);
-  applyDataMigrations(db);
-  ensureCatalogueSeeded(db);
-  ensureShippingSeeded(db);
-  migrateLegacyInventoryLogs(db);
-  globalDb.__aldohaDb = db;
-  return db;
+const getPool = (): Pool => {
+  const globalPool = globalThis as PoolGlobal;
+  if (!globalPool.__aldohaPool) globalPool.__aldohaPool = createPool();
+  return globalPool.__aldohaPool;
 };
 
-export const getDb = openDb;
+const poolExecutor = (): SqlExecutor => {
+  const pool = getPool();
+  return {
+    async query(sql, params) {
+      const result = await pool.query(sql, params as unknown[] | undefined);
+      return {
+        rows: result.rows as Array<Record<string, unknown>>,
+        rowCount: Number(result.rowCount ?? 0),
+      };
+    },
+  };
+};
 
-/** For tests: closes and forgets the cached connection. */
-export const closeDatabase = () => {
-  const globalDb = globalThis as DbGlobal;
-  globalDb.__aldohaDb?.close();
-  globalDb.__aldohaDb = undefined;
+const clientExecutor = (client: PoolClient): SqlExecutor => ({
+  async query(sql, params) {
+    const result = await client.query(sql, params as unknown[] | undefined);
+    return {
+      rows: result.rows as Array<Record<string, unknown>>,
+      rowCount: Number(result.rowCount ?? 0),
+    };
+  },
+});
+
+const currentExecutor = (): SqlExecutor =>
+  txStorage.getStore() ?? testExecutor ?? poolExecutor();
+
+const runExecutorTransaction = async <T>(
+  executor: SqlExecutor,
+  fn: () => T | Promise<T>,
+): Promise<T> => {
+  await executor.query("BEGIN");
+  try {
+    const result = await txStorage.run(executor, fn);
+    await executor.query("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      await executor.query("ROLLBACK");
+    } catch {
+      // Keep the original error.
+    }
+    throw error;
+  }
+};
+
+/** For tests: route database access to an embedded Postgres executor (PGlite). */
+export const setDatabaseExecutor = (executor: SqlExecutor | null): void => {
+  testExecutor = executor;
+  readyPromise = null;
+};
+
+const initialize = async (): Promise<void> => {
+  const executor = testExecutor ?? poolExecutor();
+  await runExecutorTransaction(executor, async () => {
+    await executor.query("SELECT pg_advisory_xact_lock($1)", [INIT_LOCK_ID]);
+    for (const statement of SCHEMA_STATEMENTS) {
+      await executor.query(statement);
+    }
+    await ensureCatalogueSeeded(executor);
+    await ensureShippingSeeded(executor);
+  });
+};
+
+/** Runs once per process: creates tables and seeds the catalogue/shipping defaults. */
+export const initializeDatabase = (): Promise<void> => {
+  if (!readyPromise) {
+    readyPromise = initialize().catch((error) => {
+      readyPromise = null;
+      throw error;
+    });
+  }
+  return readyPromise;
+};
+
+const makeDb = (): Db => ({
+  prepare(sql) {
+    const pgSql = toPgSql(sql);
+    return {
+      async get<T = Record<string, unknown>>(...params: unknown[]) {
+        await initializeDatabase();
+        const result = await currentExecutor().query(pgSql, params);
+        return result.rows[0] as T | undefined;
+      },
+      async all<T = Record<string, unknown>>(...params: unknown[]) {
+        await initializeDatabase();
+        const result = await currentExecutor().query(pgSql, params);
+        return result.rows as T[];
+      },
+      async run(...params: unknown[]) {
+        await initializeDatabase();
+        const result = await currentExecutor().query(pgSql, params);
+        return { changes: result.rowCount };
+      },
+    };
+  },
+});
+
+const sharedDb = makeDb();
+
+export const getDb = (): Db => sharedDb;
+export const openDb = getDb;
+
+/**
+ * Runs `fn` inside a database transaction. Queries made through `getDb()` (or
+ * an earlier `getDb()` reference) inside `fn` automatically use the
+ * transaction's connection. Nested calls join the outer transaction.
+ * Accepts an optional leading database argument for backwards compatibility.
+ */
+export const transaction = async <T>(
+  first: Db | (() => T | Promise<T>),
+  second?: () => T | Promise<T>,
+): Promise<T> => {
+  const fn = typeof first === "function" ? first : second;
+  if (!fn) throw new Error("transaction() requires a callback.");
+  await initializeDatabase();
+  if (txStorage.getStore()) return await fn();
+  if (testExecutor) return runExecutorTransaction(testExecutor, fn);
+  const pool = getPool();
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const result = await txStorage.run(clientExecutor(client), fn);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // Keep the original error.
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
+/** For tests and graceful shutdown: closes connections and forgets schema readiness. */
+export const closeDatabase = async (): Promise<void> => {
+  const globalPool = globalThis as PoolGlobal;
+  const pool = globalPool.__aldohaPool;
+  globalPool.__aldohaPool = undefined;
+  testExecutor = null;
+  readyPromise = null;
+  if (pool) await pool.end().catch(() => undefined);
 };

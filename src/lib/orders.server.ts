@@ -180,29 +180,31 @@ const rowToOrder = (row: Row): Order => {
   };
 };
 
-export const recordAudit = (input: {
+export const recordAudit = async (input: {
   actor: string;
   action: string;
   entity: string;
   entityId?: string | null;
   details?: Record<string, unknown>;
-}) => {
+}): Promise<void> => {
   const db = openDb();
-  db.prepare(
-    `INSERT INTO audit_logs (id, actor, action, entity, entity_id, details, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    randomUUID(),
-    input.actor,
-    input.action,
-    input.entity,
-    input.entityId ?? null,
-    input.details ? JSON.stringify(input.details) : null,
-    nowIso(),
-  );
+  await db
+    .prepare(
+      `INSERT INTO audit_logs (id, actor, action, entity, entity_id, details, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      randomUUID(),
+      input.actor,
+      input.action,
+      input.entity,
+      input.entityId ?? null,
+      input.details ? JSON.stringify(input.details) : null,
+      nowIso(),
+    );
 };
 
-export const createOrder = (input: NewOrderInput): Order => {
+export const createOrder = async (input: NewOrderInput): Promise<Order> => {
   const db = openDb();
   const createdAt = nowIso();
   const order: Order = {
@@ -233,39 +235,41 @@ export const createOrder = (input: NewOrderInput): Order => {
     paymentIntentId: null,
   };
 
-  db.prepare(
-    `INSERT INTO orders
-      (id, reference, created_at, updated_at, status, payment_mode, payment_ref, payment_intent, currency, subtotal, discount, shipping_rate_id, shipping_name, shipping_amount, tax_rate_bp, tax_amount, tax_inclusive, taxable_amount, promo_code, promo_name, applied_promotions, user_id, ip, customer, lines)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    order.id,
-    order.reference,
-    order.createdAt,
-    order.updatedAt,
-    order.status,
-    order.paymentMode,
-    order.paymentRef,
-    order.paymentIntentId,
-    order.currency,
-    order.subtotal,
-    order.discount,
-    order.shippingRateId,
-    order.shippingName,
-    order.shippingAmount,
-    order.taxRateBp,
-    order.taxAmount,
-    order.taxInclusive ? 1 : 0,
-    order.taxableAmount,
-    order.promoCode,
-    order.promoName,
-    JSON.stringify(order.appliedPromotions),
-    order.userId,
-    order.ip,
-    JSON.stringify(order.customer),
-    JSON.stringify(order.lines),
-  );
+  await db
+    .prepare(
+      `INSERT INTO orders
+        (id, reference, created_at, updated_at, status, payment_mode, payment_ref, payment_intent, currency, subtotal, discount, shipping_rate_id, shipping_name, shipping_amount, tax_rate_bp, tax_amount, tax_inclusive, taxable_amount, promo_code, promo_name, applied_promotions, user_id, ip, customer, lines)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      order.id,
+      order.reference,
+      order.createdAt,
+      order.updatedAt,
+      order.status,
+      order.paymentMode,
+      order.paymentRef,
+      order.paymentIntentId,
+      order.currency,
+      order.subtotal,
+      order.discount,
+      order.shippingRateId,
+      order.shippingName,
+      order.shippingAmount,
+      order.taxRateBp,
+      order.taxAmount,
+      order.taxInclusive ? 1 : 0,
+      order.taxableAmount,
+      order.promoCode,
+      order.promoName,
+      JSON.stringify(order.appliedPromotions),
+      order.userId,
+      order.ip,
+      JSON.stringify(order.customer),
+      JSON.stringify(order.lines),
+    );
 
-  recordAudit({
+  await recordAudit({
     actor: order.userId ? `user:${order.userId}` : "system",
     action: "order.created",
     entity: "order",
@@ -282,7 +286,7 @@ export const createOrder = (input: NewOrderInput): Order => {
     },
   });
 
-  recordOrderEvent(
+  await recordOrderEvent(
     {
       orderId: order.id,
       type: "order_created",
@@ -297,16 +301,16 @@ export const createOrder = (input: NewOrderInput): Order => {
   return order;
 };
 
-export const createOrderWithReservation = (
+export const createOrderWithReservation = async (
   input: NewOrderInput,
   options?: { now?: Date | undefined; ttlMinutes?: number | undefined },
-): Order => {
+): Promise<Order> => {
   const db = openDb();
   const now = options?.now ?? new Date();
-  return transaction(db, () => {
-    expireReservationsInTransaction(db, now);
-    const order = createOrder(input);
-    reserveOrderStock(db, {
+  return transaction(db, async () => {
+    await expireReservationsInTransaction(db, now);
+    const order = await createOrder(input);
+    await reserveOrderStock(db, {
       orderId: order.id,
       lines: order.lines,
       now,
@@ -316,31 +320,32 @@ export const createOrderWithReservation = (
   });
 };
 
-export const getOrder = (id: string): Order | null => {
-  const row = openDb().prepare("SELECT * FROM orders WHERE id = ?").get(id) as Row | undefined;
+export const getOrder = async (id: string): Promise<Order | null> => {
+  const row = await openDb().prepare("SELECT * FROM orders WHERE id = ?").get<Row>(id);
   return row ? rowToOrder(row) : null;
 };
 
-export const getOrderByReference = (reference: string): Order | null => {
-  const row = openDb().prepare("SELECT * FROM orders WHERE reference = ?").get(reference) as
-    Row | undefined;
+export const getOrderByReference = async (reference: string): Promise<Order | null> => {
+  const row = await openDb()
+    .prepare("SELECT * FROM orders WHERE reference = ?")
+    .get<Row>(reference);
   return row ? rowToOrder(row) : null;
 };
 
-export const getOrderByPaymentRef = (paymentRef: string): Order | null => {
-  const row = openDb()
+export const getOrderByPaymentRef = async (paymentRef: string): Promise<Order | null> => {
+  const row = await openDb()
     .prepare("SELECT * FROM orders WHERE payment_ref = ? ORDER BY created_at DESC LIMIT 1")
-    .get(paymentRef) as Row | undefined;
+    .get<Row>(paymentRef);
   return row ? rowToOrder(row) : null;
 };
 
-export const setOrderPaymentRef = (id: string, paymentRef: string): void => {
-  openDb()
+export const setOrderPaymentRef = async (id: string, paymentRef: string): Promise<void> => {
+  await openDb()
     .prepare("UPDATE orders SET payment_ref = ?, updated_at = ? WHERE id = ?")
     .run(paymentRef, nowIso(), id);
 };
 
-export const setOrderStatus = (
+export const setOrderStatus = async (
   id: string,
   status: OrderStatus,
   reason?: string,
@@ -349,32 +354,34 @@ export const setOrderStatus = (
     details?: Record<string, unknown> | undefined;
     now?: Date | undefined;
   },
-): Order | null => {
+): Promise<Order | null> => {
   const db = openDb();
-  return transaction(db, () => {
-    const current = getOrder(id);
+  return transaction(db, async () => {
+    const current = await getOrder(id);
     if (!current) return null;
     const now = options?.now ?? new Date();
     const timestamp = now.toISOString();
-    db.prepare(
-      `UPDATE orders
-       SET status = ?,
-           fulfilled_by_shipments = CASE
-             WHEN ? = 'fulfilled' AND status = 'fulfilled' THEN fulfilled_by_shipments
-             ELSE 0
-           END,
-           updated_at = ?
-       WHERE id = ?`,
-    ).run(status, status, timestamp, id);
+    await db
+      .prepare(
+        `UPDATE orders
+         SET status = ?,
+             fulfilled_by_shipments = CASE
+               WHEN ? = 'fulfilled' AND status = 'fulfilled' THEN fulfilled_by_shipments
+               ELSE 0
+             END,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(status, status, timestamp, id);
     if (status === "failed" || status === "expired" || status === "cancelled") {
-      releaseReservationsForOrder(db, {
+      await releaseReservationsForOrder(db, {
         orderId: id,
         status: status === "expired" ? "expired" : "released",
         now,
         actor: options?.actor ?? "system",
       });
     }
-    recordAudit({
+    await recordAudit({
       actor: options?.actor ?? "system",
       action: `order.status.${status}`,
       entity: "order",
@@ -417,7 +424,7 @@ export const setOrderStatus = (
       },
     };
     const copy = eventCopy[status];
-    recordOrderEvent(
+    await recordOrderEvent(
       {
         orderId: id,
         type: `status_${status}`,
@@ -434,13 +441,13 @@ export const setOrderStatus = (
       },
       db,
     );
-    const updated = getOrder(id);
+    const updated = await getOrder(id);
     if (
       updated &&
       status === "cancelled" &&
       ["paid", "fulfilled", "partially_refunded"].includes(current.status)
     ) {
-      enqueueOrderCancelledInTransaction(
+      await enqueueOrderCancelledInTransaction(
         db,
         updated,
         {
@@ -454,12 +461,12 @@ export const setOrderStatus = (
   });
 };
 
-export const listOrders = (options?: {
+export const listOrders = async (options?: {
   status?: OrderStatus | undefined;
   email?: string | undefined;
   userId?: string | undefined;
   limit?: number | undefined;
-}): Order[] => {
+}): Promise<Order[]> => {
   const where: string[] = [];
   const params: Array<string | number> = [];
   if (options?.status) {
@@ -467,40 +474,43 @@ export const listOrders = (options?: {
     params.push(options.status);
   }
   if (options?.email) {
-    where.push("LOWER(json_extract(customer, '$.email')) = ?");
+    where.push("LOWER(customer::jsonb ->> 'email') = ?");
     params.push(options.email.toLowerCase());
   }
   if (options?.userId) {
     where.push(
-      "(user_id = ? OR LOWER(json_extract(customer, '$.email')) = (SELECT email FROM users WHERE id = ?))",
+      "(user_id = ? OR LOWER(customer::jsonb ->> 'email') = (SELECT email FROM users WHERE id = ?))",
     );
     params.push(options.userId, options.userId);
   }
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
   const limit = Math.min(Math.max(options?.limit ?? 200, 1), 1000);
-  const rows = openDb()
+  const rows = await openDb()
     .prepare(`SELECT * FROM orders ${clause} ORDER BY created_at DESC LIMIT ?`)
-    .all(...params, limit) as Row[];
+    .all<Row>(...params, limit);
   return rows.map(rowToOrder);
 };
 
 const parseRow = (row: Row) => rowToOrder(row);
 
-export const countRecentOrdersByEmail = (email: string, sinceIso: string): number => {
-  const row = openDb()
+export const countRecentOrdersByEmail = async (
+  email: string,
+  sinceIso: string,
+): Promise<number> => {
+  const row = await openDb()
     .prepare(
-      "SELECT COUNT(*) AS n FROM orders WHERE LOWER(json_extract(customer, '$.email')) = ? AND created_at >= ?",
+      "SELECT COUNT(*) AS n FROM orders WHERE LOWER(customer::jsonb ->> 'email') = ? AND created_at >= ?",
     )
-    .get(email.toLowerCase(), sinceIso) as { n: number };
-  return Number(row.n);
+    .get<{ n: string }>(email.toLowerCase(), sinceIso);
+  return Number(row?.n ?? 0);
 };
 
-export const countRecentOrdersByIp = (ip: string, sinceIso: string): number => {
+export const countRecentOrdersByIp = async (ip: string, sinceIso: string): Promise<number> => {
   if (!ip) return 0;
-  const row = openDb()
+  const row = await openDb()
     .prepare("SELECT COUNT(*) AS n FROM orders WHERE ip = ? AND created_at >= ?")
-    .get(ip, sinceIso) as { n: number };
-  return Number(row.n);
+    .get<{ n: string }>(ip, sinceIso);
+  return Number(row?.n ?? 0);
 };
 
 /**
@@ -510,17 +520,17 @@ export const countRecentOrdersByIp = (ip: string, sinceIso: string): number => {
  * payment for an expired/failed/cancelled order revives it as paid because the
  * customer has been charged.
  */
-export const markOrderPaid = (input: {
+export const markOrderPaid = async (input: {
   orderId: string;
   provider: "stripe";
   providerRef: string;
   paymentIntentId?: string | null;
   amount?: number;
   currency?: string;
-}): Order | null => {
+}): Promise<Order | null> => {
   const db = openDb();
-  return transaction(db, () => {
-    const order = getOrder(input.orderId);
+  return transaction(db, async () => {
+    const order = await getOrder(input.orderId);
     if (!order) return null;
 
     if (input.currency && input.currency.toUpperCase() !== order.currency.toUpperCase()) {
@@ -533,14 +543,14 @@ export const markOrderPaid = (input: {
     }
     const currency = order.currency.toUpperCase();
 
-    const existingPayment = db
+    const existingPayment = await db
       .prepare("SELECT id, order_id FROM payments WHERE provider_ref = ?")
-      .get(input.providerRef) as { id: string; order_id: string } | undefined;
+      .get<{ id: string; order_id: string }>(input.providerRef);
     if (existingPayment) {
       if (existingPayment.order_id !== order.id) {
         throw new Error("Payment reference is already recorded against another order");
       }
-      ensureInvoiceForOrderInTransaction(db, order, {
+      await ensureInvoiceForOrderInTransaction(db, order, {
         actor: "payment-webhook",
         paymentReference: input.providerRef,
       });
@@ -555,7 +565,7 @@ export const markOrderPaid = (input: {
       "disputed",
     ];
     if (alreadySettled.includes(order.status)) {
-      ensureInvoiceForOrderInTransaction(db, order, {
+      await ensureInvoiceForOrderInTransaction(db, order, {
         actor: "system",
         paymentReference: input.providerRef,
       });
@@ -566,57 +576,64 @@ export const markOrderPaid = (input: {
     }
 
     const timestamp = nowIso();
-    db.prepare(
-      `UPDATE orders
-       SET status = 'paid',
-           payment_ref = COALESCE(payment_ref, ?),
-           payment_intent = COALESCE(?, payment_intent),
-           updated_at = ?
-       WHERE id = ?`,
-    ).run(input.providerRef, input.paymentIntentId ?? null, timestamp, order.id);
+    await db
+      .prepare(
+        `UPDATE orders
+         SET status = 'paid',
+             payment_ref = COALESCE(payment_ref, ?),
+             payment_intent = COALESCE(?, payment_intent),
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(input.providerRef, input.paymentIntentId ?? null, timestamp, order.id);
 
-    db.prepare(
-      `INSERT INTO payments (id, order_id, provider, provider_ref, amount, currency, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      randomUUID(),
-      order.id,
-      input.provider,
-      input.providerRef,
-      amount,
-      currency,
-      "succeeded",
-      timestamp,
-    );
+    await db
+      .prepare(
+        `INSERT INTO payments (id, order_id, provider, provider_ref, amount, currency, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        randomUUID(),
+        order.id,
+        input.provider,
+        input.providerRef,
+        amount,
+        currency,
+        "succeeded",
+        timestamp,
+      );
 
-    commitOrderReservations(db, order, {
+    await commitOrderReservations(db, order, {
       actor: "payment-webhook",
       now: new Date(timestamp),
     });
 
-    const insertRedemption = db.prepare(
-      `INSERT INTO promotion_redemptions (id, promotion_id, order_id, customer_email, discount, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    );
-    const promotionExists = db.prepare("SELECT 1 AS found FROM promotions WHERE id = ?");
     for (const applied of order.appliedPromotions) {
-      if (!promotionExists.get(applied.promotionId)) {
+      const promotionExists = await db
+        .prepare("SELECT 1 AS found FROM promotions WHERE id = ?")
+        .get(applied.promotionId);
+      if (!promotionExists) {
         console.warn(
           `Promotion ${applied.promotionId} was deleted before order ${order.id} was paid; skipping redemption record`,
         );
         continue;
       }
-      insertRedemption.run(
-        randomUUID(),
-        applied.promotionId,
-        order.id,
-        order.customer.email.toLowerCase(),
-        applied.amount,
-        timestamp,
-      );
+      await db
+        .prepare(
+          `INSERT INTO promotion_redemptions (id, promotion_id, order_id, customer_email, discount, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          randomUUID(),
+          applied.promotionId,
+          order.id,
+          order.customer.email.toLowerCase(),
+          applied.amount,
+          timestamp,
+        );
     }
 
-    recordAudit({
+    await recordAudit({
       actor: "payment-webhook",
       action: "order.paid",
       entity: "order",
@@ -632,12 +649,12 @@ export const markOrderPaid = (input: {
       },
     });
 
-    ensureInvoiceForOrderInTransaction(db, order, {
+    await ensureInvoiceForOrderInTransaction(db, order, {
       actor: "payment-webhook",
       paymentReference: input.providerRef,
     });
 
-    recordOrderEvent(
+    await recordOrderEvent(
       {
         orderId: order.id,
         type: "payment_received",
@@ -655,38 +672,43 @@ export const markOrderPaid = (input: {
       db,
     );
 
-    const paidOrder = getOrder(order.id)!;
-    enqueueOrderConfirmationInTransaction(db, paidOrder, { now: new Date(timestamp) });
+    const paidOrder = (await getOrder(order.id))!;
+    await enqueueOrderConfirmationInTransaction(db, paidOrder, { now: new Date(timestamp) });
     return paidOrder;
   });
 };
 
-export const hasProcessedWebhook = (provider: string, eventId: string): boolean => {
-  const row = openDb()
+export const hasProcessedWebhook = async (
+  provider: string,
+  eventId: string,
+): Promise<boolean> => {
+  const row = await openDb()
     .prepare("SELECT 1 AS found FROM webhook_events WHERE provider = ? AND event_id = ?")
-    .get(provider, eventId) as { found: number } | undefined;
+    .get(provider, eventId);
   return Boolean(row);
 };
 
-export const recordWebhookEvent = (
+export const recordWebhookEvent = async (
   provider: string,
   eventId: string,
   type: string,
-): { duplicate: boolean } => {
-  const result = openDb()
+): Promise<{ duplicate: boolean }> => {
+  const result = await openDb()
     .prepare(
-      "INSERT OR IGNORE INTO webhook_events (provider, event_id, type, processed_at) VALUES (?, ?, ?, ?)",
+      `INSERT INTO webhook_events (provider, event_id, type, processed_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT (provider, event_id) DO NOTHING`,
     )
     .run(provider, eventId, type, nowIso());
-  return { duplicate: Number(result.changes) === 0 };
+  return { duplicate: result.changes === 0 };
 };
 
-export const getPaymentsForOrder = (orderId: string) =>
+export const getPaymentsForOrder = async (orderId: string) =>
   openDb()
     .prepare(
       "SELECT id, provider, provider_ref, amount, currency, status, created_at FROM payments WHERE order_id = ? ORDER BY created_at",
     )
-    .all(orderId) as Array<Row>;
+    .all(orderId) as Promise<Array<Row>>;
 
 export type PaymentRow = {
   id: string;
@@ -701,12 +723,12 @@ export type PaymentRow = {
   orderStatus: string | null;
 };
 
-export const getAllPayments = (limit = 200): PaymentRow[] => {
-  const rows = getDb()
+export const getAllPayments = async (limit = 200): Promise<PaymentRow[]> => {
+  const rows = await getDb()
     .prepare(
       "SELECT p.*, o.reference AS order_reference, o.status AS order_status FROM payments p JOIN orders o ON o.id = p.order_id ORDER BY p.created_at DESC LIMIT ?",
     )
-    .all(limit) as Array<Row>;
+    .all<Row>(limit);
   return rows.map((row) => ({
     id: String(row["id"]),
     orderId: String(row["order_id"]),
@@ -721,15 +743,15 @@ export const getAllPayments = (limit = 200): PaymentRow[] => {
   }));
 };
 
-export const recordFraudFlag = (input: {
+export const recordFraudFlag = async (input: {
   orderId?: string | null;
   email: string;
   ip: string;
   score: number;
   decision: string;
   reasons: string[];
-}) => {
-  getDb()
+}): Promise<void> => {
+  await getDb()
     .prepare(
       `INSERT INTO fraud_flags (id, order_id, email, ip, score, decision, reasons, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

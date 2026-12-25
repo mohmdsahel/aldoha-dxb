@@ -279,11 +279,11 @@ export const setInventoryAdjustment = createServerFn({ method: "POST" })
 export const getAdminPayments = createServerFn({ method: "GET" }).handler(
   async (): Promise<{ payments: import("./orders.server").PaymentRow[]; pending: Order[] }> => {
     const auth = await import("./auth.server");
-    auth.requirePermission("payments.read");
+    await auth.requirePermission("payments.read");
     const orders = await import("./orders.server");
     return {
-      payments: orders.getAllPayments(300),
-      pending: orders.listOrders({ status: "pending", limit: 100 }),
+      payments: await orders.getAllPayments(300),
+      pending: await orders.listOrders({ status: "pending", limit: 100 }),
     };
   },
 );
@@ -304,12 +304,12 @@ export const getAdminReturns = createServerFn({ method: "GET" }).handler(
     disputes: DisputeRecord[];
   }> => {
     const auth = await import("./auth.server");
-    auth.requirePermission("orders.read");
+    await auth.requirePermission("orders.read");
     const returns = await import("./returns.server");
     return {
-      returns: returns.listReturns(),
-      refunds: returns.listRefunds(),
-      disputes: returns.listDisputes(),
+      returns: await returns.listReturns(),
+      refunds: await returns.listRefunds(),
+      disputes: await returns.listDisputes(),
     };
   },
 );
@@ -326,9 +326,9 @@ export const updateAdminReturn = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<ReturnRecord> => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("orders.write");
+    const actor = await auth.requirePermission("orders.write");
     const returns = await import("./returns.server");
-    const updated = returns.updateReturnStatus({
+    const updated = await returns.updateReturnStatus({
       id: data.id,
       status: data.status as ReturnStatus,
       ...(data.adminNote !== undefined ? { adminNote: data.adminNote } : {}),
@@ -352,7 +352,7 @@ export const createAdminRefund = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<RefundRecord> => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("payments.write");
+    const actor = await auth.requirePermission("payments.write");
     const returns = await import("./returns.server");
     const refund = await returns.createRefund({
       orderId: data.orderId,
@@ -369,7 +369,7 @@ export const createAdminRefund = createServerFn({ method: "POST" })
 export const getAdminPromotions = createServerFn({ method: "GET" }).handler(
   async (): Promise<Promotion[]> => {
     const auth = await import("./auth.server");
-    auth.requirePermission("offers.read");
+    await auth.requirePermission("offers.read");
     const promotions = await import("./promotions.server");
     return promotions.listPromotions();
   },
@@ -414,9 +414,9 @@ export const saveAdminPromotion = createServerFn({ method: "POST" })
   .validator((data: unknown) => promotionSchema.parse(data))
   .handler(async ({ data }): Promise<Promotion> => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("offers.write");
+    const actor = await auth.requirePermission("offers.write");
     const promotions = await import("./promotions.server");
-    const saved = promotions.savePromotion({
+    const saved = await promotions.savePromotion({
       id: data.id,
       code: data.code ?? null,
       name: data.name,
@@ -435,7 +435,7 @@ export const saveAdminPromotion = createServerFn({ method: "POST" })
       active: data.active !== false,
     });
     const orders = await import("./orders.server");
-    orders.recordAudit({
+    await orders.recordAudit({
       actor: `user:${actor.id}`,
       action: data.id ? "promotion.updated" : "promotion.created",
       entity: "promotion",
@@ -449,11 +449,11 @@ export const removeAdminPromotion = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
   .handler(async ({ data }) => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("offers.write");
+    const actor = await auth.requirePermission("offers.write");
     const promotions = await import("./promotions.server");
-    promotions.deletePromotion(data.id);
+    await promotions.deletePromotion(data.id);
     const orders = await import("./orders.server");
-    orders.recordAudit({
+    await orders.recordAudit({
       actor: `user:${actor.id}`,
       action: "promotion.deleted",
       entity: "promotion",
@@ -525,7 +525,7 @@ export const getAdminProducts = createServerFn({ method: "GET" })
   .validator((data: unknown) => adminProductsSchema.parse(data ?? {}))
   .handler(async ({ data }) => {
     const auth = await import("./auth.server");
-    auth.requirePermission("catalogue.read");
+    await auth.requirePermission("catalogue.read");
     const catalogue = await import("./catalogue.server");
     return catalogue.listAdminProducts(data);
   });
@@ -560,7 +560,7 @@ export const saveAdminProduct = createServerFn({ method: "POST" })
   .validator((data: unknown) => saveProductSchema.parse(data))
   .handler(async ({ data }) => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("catalogue.write");
+    const actor = await auth.requirePermission("catalogue.write");
     const catalogue = await import("./catalogue.server");
     return catalogue.saveAdminProduct(data, `user:${actor.id}`);
   });
@@ -569,14 +569,14 @@ export const deleteAdminProduct = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ id: z.string().min(1).max(160) }).parse(data))
   .handler(async ({ data }) => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("catalogue.write");
+    const actor = await auth.requirePermission("catalogue.write");
     const catalogue = await import("./catalogue.server");
     return catalogue.deleteAdminProduct(data.id, `user:${actor.id}`);
   });
 
 export const getAdminCategories = createServerFn({ method: "GET" }).handler(async () => {
   const auth = await import("./auth.server");
-  auth.requirePermission("catalogue.read");
+  await auth.requirePermission("catalogue.read");
   const catalogue = await import("./catalogue.server");
   return catalogue.listAdminCategories();
 });
@@ -594,7 +594,7 @@ export const saveAdminCategory = createServerFn({ method: "POST" })
   .validator((data: unknown) => saveCategorySchema.parse(data))
   .handler(async ({ data }) => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("catalogue.write");
+    const actor = await auth.requirePermission("catalogue.write");
     const catalogue = await import("./catalogue.server");
     return catalogue.saveAdminCategory(data, `user:${actor.id}`);
   });
@@ -603,14 +603,14 @@ export const deleteAdminCategory = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ slug: z.string().min(1).max(100) }).parse(data))
   .handler(async ({ data }) => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("catalogue.write");
+    const actor = await auth.requirePermission("catalogue.write");
     const catalogue = await import("./catalogue.server");
     return catalogue.deleteAdminCategory(data.slug, `user:${actor.id}`);
   });
 
 export const getAdminMedia = createServerFn({ method: "GET" }).handler(async () => {
   const auth = await import("./auth.server");
-  auth.requirePermission("catalogue.read");
+  await auth.requirePermission("catalogue.read");
   const media = await import("./media.server");
   return media.listMediaAssets();
 });
@@ -621,7 +621,7 @@ export const saveAdminMedia = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("catalogue.write");
+    const actor = await auth.requirePermission("catalogue.write");
     const media = await import("./media.server");
     return media.updateMediaAlt({
       id: data.id,
@@ -634,7 +634,7 @@ export const deleteAdminMedia = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
   .handler(async ({ data }) => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("catalogue.write");
+    const actor = await auth.requirePermission("catalogue.write");
     const media = await import("./media.server");
     return media.deleteMediaAsset({ id: data.id, actor: `user:${actor.id}` });
   });
@@ -647,7 +647,7 @@ export type AdminShippingConfig = {
 export const getAdminShippingConfig = createServerFn({ method: "GET" }).handler(
   async (): Promise<AdminShippingConfig> => {
     const auth = await import("./auth.server");
-    auth.requirePermission("settings.read");
+    await auth.requirePermission("settings.read");
     const pricing = await import("./pricing.server");
     return pricing.getShippingConfig();
   },
@@ -668,7 +668,7 @@ export const saveAdminTaxSettings = createServerFn({ method: "POST" })
   .validator((data: unknown) => taxSettingsSchema.parse(data))
   .handler(async ({ data }): Promise<TaxSettings> => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("settings.write");
+    const actor = await auth.requirePermission("settings.write");
     const pricing = await import("./pricing.server");
     return pricing.saveTaxSettings(data, `user:${actor.id}`);
   });
@@ -686,7 +686,7 @@ export const saveAdminShippingZone = createServerFn({ method: "POST" })
   .validator((data: unknown) => shippingZoneSchema.parse(data))
   .handler(async ({ data }): Promise<ShippingZoneWithRates> => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("settings.write");
+    const actor = await auth.requirePermission("settings.write");
     const pricing = await import("./pricing.server");
     return pricing.saveShippingZone(data, `user:${actor.id}`);
   });
@@ -695,7 +695,7 @@ export const deleteAdminShippingZone = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
   .handler(async ({ data }): Promise<{ ok: true }> => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("settings.write");
+    const actor = await auth.requirePermission("settings.write");
     const pricing = await import("./pricing.server");
     pricing.deleteShippingZone(data.id, `user:${actor.id}`);
     return { ok: true };
@@ -719,7 +719,7 @@ export const saveAdminShippingRate = createServerFn({ method: "POST" })
   .validator((data: unknown) => shippingRateSchema.parse(data))
   .handler(async ({ data }): Promise<ShippingRate> => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("settings.write");
+    const actor = await auth.requirePermission("settings.write");
     const pricing = await import("./pricing.server");
     return pricing.saveShippingRate(data, `user:${actor.id}`);
   });
@@ -728,7 +728,7 @@ export const deleteAdminShippingRate = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
   .handler(async ({ data }): Promise<{ ok: true }> => {
     const auth = await import("./auth.server");
-    const actor = auth.requirePermission("settings.write");
+    const actor = await auth.requirePermission("settings.write");
     const pricing = await import("./pricing.server");
     pricing.deleteShippingRate(data.id, `user:${actor.id}`);
     return { ok: true };
@@ -737,7 +737,7 @@ export const deleteAdminShippingRate = createServerFn({ method: "POST" })
 export const getAdminInvoices = createServerFn({ method: "GET" }).handler(
   async (): Promise<{ invoices: DocumentSummary[]; creditNotes: DocumentSummary[] }> => {
     const auth = await import("./auth.server");
-    auth.requirePermission("orders.read");
+    await auth.requirePermission("orders.read");
     const invoices = await import("./invoices.server");
     return invoices.listTaxDocuments();
   },
@@ -747,9 +747,9 @@ export const getAdminDocument = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
   .handler(async ({ data }): Promise<AnyTaxDocument> => {
     const auth = await import("./auth.server");
-    auth.requirePermission("orders.read");
+    await auth.requirePermission("orders.read");
     const invoices = await import("./invoices.server");
-    const document = invoices.getDocumentById(data.id);
+    const document = await invoices.getDocumentById(data.id);
     if (!document) throw new Error("Document not found.");
     return document;
   });

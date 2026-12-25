@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import { writeAudit } from "./audit.server";
-import { nowIso, openDb, transaction } from "./db.server";
+import { nowIso, openDb, transaction, type Db } from "./db.server";
 import {
   DEFAULT_TAX_SETTINGS,
   normalizeCountry,
@@ -87,11 +86,11 @@ const coerceTaxSettings = (raw: unknown): TaxSettings => {
   };
 };
 
-export const loadTaxSettings = (database?: DatabaseSync): TaxSettings => {
+export const loadTaxSettings = async (database?: Db): Promise<TaxSettings> => {
   const db = database ?? openDb();
-  const row = db
+  const row = await db
     .prepare("SELECT value FROM app_meta WHERE key = 'tax_settings'")
-    .get() as { value: string } | undefined;
+    .get<{ value: string }>();
   if (!row?.value) return { ...DEFAULT_TAX_SETTINGS };
   try {
     return coerceTaxSettings(JSON.parse(row.value) as unknown);
@@ -100,7 +99,7 @@ export const loadTaxSettings = (database?: DatabaseSync): TaxSettings => {
   }
 };
 
-export const saveTaxSettings = (input: TaxSettings, actor: string): TaxSettings => {
+export const saveTaxSettings = async (input: TaxSettings, actor: string): Promise<TaxSettings> => {
   const sellerName = input.sellerName.trim();
   const sellerTrn = input.sellerTrn.replace(/\s+/g, "");
   const sellerAddress = input.sellerAddress.trim();
@@ -128,14 +127,16 @@ export const saveTaxSettings = (input: TaxSettings, actor: string): TaxSettings 
     sellerPhone,
   };
   const db = openDb();
-  transaction(db, () => {
+  await transaction(db, async () => {
     const now = nowIso();
-    db.prepare(
-      `INSERT INTO app_meta (key, value, updated_at)
-       VALUES ('tax_settings', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(JSON.stringify(settings), now);
-    writeAudit(
+    await db
+      .prepare(
+        `INSERT INTO app_meta (key, value, updated_at)
+         VALUES ('tax_settings', ?, ?)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+      )
+      .run(JSON.stringify(settings), now);
+    await writeAudit(
       {
         actor,
         action: "tax.settings.updated",
@@ -155,18 +156,20 @@ export const saveTaxSettings = (input: TaxSettings, actor: string): TaxSettings 
   return settings;
 };
 
-export const listShippingZones = (database?: DatabaseSync): ShippingZoneWithRates[] => {
+export const listShippingZones = async (
+  database?: Db,
+): Promise<ShippingZoneWithRates[]> => {
   const db = database ?? openDb();
-  const zoneRows = db
+  const zoneRows = await db
     .prepare(
-      "SELECT * FROM shipping_zones ORDER BY priority DESC, name COLLATE NOCASE ASC, created_at ASC",
+      "SELECT * FROM shipping_zones ORDER BY priority DESC, LOWER(name) ASC, created_at ASC",
     )
-    .all() as Row[];
-  const rateRows = db
+    .all<Row>();
+  const rateRows = await db
     .prepare(
-      "SELECT * FROM shipping_rates ORDER BY sort_order ASC, amount_minor ASC, name COLLATE NOCASE ASC",
+      "SELECT * FROM shipping_rates ORDER BY sort_order ASC, amount_minor ASC, LOWER(name) ASC",
     )
-    .all() as Row[];
+    .all<Row>();
   const ratesByZone = new Map<string, ShippingRate[]>();
   for (const row of rateRows) {
     const rate = rowToRate(row);
@@ -180,15 +183,15 @@ export const listShippingZones = (database?: DatabaseSync): ShippingZoneWithRate
   });
 };
 
-export const getShippingConfig = () => {
+export const getShippingConfig = async () => {
   const db = openDb();
   return {
-    taxSettings: loadTaxSettings(db),
-    zones: listShippingZones(db),
+    taxSettings: await loadTaxSettings(db),
+    zones: await listShippingZones(db),
   };
 };
 
-export const saveShippingZone = (
+export const saveShippingZone = async (
   input: {
     id?: string | null | undefined;
     name: string;
@@ -198,9 +201,9 @@ export const saveShippingZone = (
     active: boolean;
   },
   actor: string,
-): ShippingZoneWithRates => {
+): Promise<ShippingZoneWithRates> => {
   const db = openDb();
-  return transaction(db, () => {
+  return transaction(db, async () => {
     const name = input.name.trim();
     if (name.length < 2) throw new PricingError("Zone name is required.");
     const countries = Array.from(
@@ -224,39 +227,43 @@ export const saveShippingZone = (
     const now = nowIso();
     const id = input.id ?? randomUUID();
     if (input.id) {
-      const existing = db.prepare("SELECT id FROM shipping_zones WHERE id = ?").get(id) as
-        | { id: string }
-        | undefined;
+      const existing = await db
+        .prepare("SELECT id FROM shipping_zones WHERE id = ?")
+        .get<{ id: string }>(id);
       if (!existing) throw new PricingError("Shipping zone not found.");
-      db.prepare(
-        `UPDATE shipping_zones
-         SET name = ?, countries = ?, emirates = ?, priority = ?, active = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(
-        name,
-        JSON.stringify(countries),
-        JSON.stringify(emirates),
-        priority,
-        input.active ? 1 : 0,
-        now,
-        id,
-      );
+      await db
+        .prepare(
+          `UPDATE shipping_zones
+           SET name = ?, countries = ?, emirates = ?, priority = ?, active = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          name,
+          JSON.stringify(countries),
+          JSON.stringify(emirates),
+          priority,
+          input.active ? 1 : 0,
+          now,
+          id,
+        );
     } else {
-      db.prepare(
-        `INSERT INTO shipping_zones (id, name, countries, emirates, priority, active, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        name,
-        JSON.stringify(countries),
-        JSON.stringify(emirates),
-        priority,
-        input.active ? 1 : 0,
-        now,
-        now,
-      );
+      await db
+        .prepare(
+          `INSERT INTO shipping_zones (id, name, countries, emirates, priority, active, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          name,
+          JSON.stringify(countries),
+          JSON.stringify(emirates),
+          priority,
+          input.active ? 1 : 0,
+          now,
+          now,
+        );
     }
-    writeAudit(
+    await writeAudit(
       {
         actor,
         action: input.id ? "shipping.zone.updated" : "shipping.zone.created",
@@ -273,20 +280,20 @@ export const saveShippingZone = (
       emirates,
       priority,
       active: input.active,
-      rates: listShippingZones(db).find((zone) => zone.id === id)?.rates ?? [],
+      rates: (await listShippingZones(db)).find((zone) => zone.id === id)?.rates ?? [],
     };
   });
 };
 
-export const deleteShippingZone = (id: string, actor: string): void => {
+export const deleteShippingZone = async (id: string, actor: string): Promise<void> => {
   const db = openDb();
-  transaction(db, () => {
-    const existing = db.prepare("SELECT id, name FROM shipping_zones WHERE id = ?").get(id) as
-      | { id: string; name: string }
-      | undefined;
+  await transaction(db, async () => {
+    const existing = await db
+      .prepare("SELECT id, name FROM shipping_zones WHERE id = ?")
+      .get<{ id: string; name: string }>(id);
     if (!existing) throw new PricingError("Shipping zone not found.");
-    db.prepare("DELETE FROM shipping_zones WHERE id = ?").run(id);
-    writeAudit(
+    await db.prepare("DELETE FROM shipping_zones WHERE id = ?").run(id);
+    await writeAudit(
       {
         actor,
         action: "shipping.zone.deleted",
@@ -299,7 +306,7 @@ export const deleteShippingZone = (id: string, actor: string): void => {
   });
 };
 
-export const saveShippingRate = (
+export const saveShippingRate = async (
   input: {
     id?: string | null | undefined;
     zoneId: string;
@@ -314,12 +321,12 @@ export const saveShippingRate = (
     sortOrder: number;
   },
   actor: string,
-): ShippingRate => {
+): Promise<ShippingRate> => {
   const db = openDb();
-  return transaction(db, () => {
-    const zone = db.prepare("SELECT id FROM shipping_zones WHERE id = ?").get(input.zoneId) as
-      | { id: string }
-      | undefined;
+  return transaction(db, async () => {
+    const zone = await db
+      .prepare("SELECT id FROM shipping_zones WHERE id = ?")
+      .get<{ id: string }>(input.zoneId);
     if (!zone) throw new PricingError("Shipping zone not found.");
     const name = input.name.trim();
     if (name.length < 2) throw new PricingError("Rate name is required.");
@@ -336,51 +343,55 @@ export const saveShippingRate = (
     const now = nowIso();
     const id = input.id ?? randomUUID();
     if (input.id) {
-      const existing = db.prepare("SELECT id FROM shipping_rates WHERE id = ?").get(id) as
-        | { id: string }
-        | undefined;
+      const existing = await db
+        .prepare("SELECT id FROM shipping_rates WHERE id = ?")
+        .get<{ id: string }>(id);
       if (!existing) throw new PricingError("Shipping rate not found.");
-      db.prepare(
-        `UPDATE shipping_rates
-         SET zone_id = ?, name = ?, description = ?, amount_minor = ?, per_item = ?,
-             free_threshold_minor = ?, min_days = ?, max_days = ?, active = ?, sort_order = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(
-        input.zoneId,
-        name,
-        input.description.trim(),
-        Math.round(input.amountMinor),
-        input.perItem ? 1 : 0,
-        freeThresholdMinor,
-        minDays,
-        maxDays,
-        input.active ? 1 : 0,
-        Math.round(input.sortOrder),
-        now,
-        id,
-      );
+      await db
+        .prepare(
+          `UPDATE shipping_rates
+           SET zone_id = ?, name = ?, description = ?, amount_minor = ?, per_item = ?,
+               free_threshold_minor = ?, min_days = ?, max_days = ?, active = ?, sort_order = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          input.zoneId,
+          name,
+          input.description.trim(),
+          Math.round(input.amountMinor),
+          input.perItem ? 1 : 0,
+          freeThresholdMinor,
+          minDays,
+          maxDays,
+          input.active ? 1 : 0,
+          Math.round(input.sortOrder),
+          now,
+          id,
+        );
     } else {
-      db.prepare(
-        `INSERT INTO shipping_rates
-          (id, zone_id, name, description, amount_minor, per_item, free_threshold_minor, min_days, max_days, active, sort_order, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        input.zoneId,
-        name,
-        input.description.trim(),
-        Math.round(input.amountMinor),
-        input.perItem ? 1 : 0,
-        freeThresholdMinor,
-        minDays,
-        maxDays,
-        input.active ? 1 : 0,
-        Math.round(input.sortOrder),
-        now,
-        now,
-      );
+      await db
+        .prepare(
+          `INSERT INTO shipping_rates
+            (id, zone_id, name, description, amount_minor, per_item, free_threshold_minor, min_days, max_days, active, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          input.zoneId,
+          name,
+          input.description.trim(),
+          Math.round(input.amountMinor),
+          input.perItem ? 1 : 0,
+          freeThresholdMinor,
+          minDays,
+          maxDays,
+          input.active ? 1 : 0,
+          Math.round(input.sortOrder),
+          now,
+          now,
+        );
     }
-    writeAudit(
+    await writeAudit(
       {
         actor,
         action: input.id ? "shipping.rate.updated" : "shipping.rate.created",
@@ -400,20 +411,20 @@ export const saveShippingRate = (
       },
       db,
     );
-    const row = db.prepare("SELECT * FROM shipping_rates WHERE id = ?").get(id) as Row;
+    const row = (await db.prepare("SELECT * FROM shipping_rates WHERE id = ?").get<Row>(id))!;
     return rowToRate(row);
   });
 };
 
-export const deleteShippingRate = (id: string, actor: string): void => {
+export const deleteShippingRate = async (id: string, actor: string): Promise<void> => {
   const db = openDb();
-  transaction(db, () => {
-    const existing = db.prepare("SELECT id, name, zone_id FROM shipping_rates WHERE id = ?").get(id) as
-      | { id: string; name: string; zone_id: string }
-      | undefined;
+  await transaction(db, async () => {
+    const existing = await db
+      .prepare("SELECT id, name, zone_id FROM shipping_rates WHERE id = ?")
+      .get<{ id: string; name: string; zone_id: string }>(id);
     if (!existing) throw new PricingError("Shipping rate not found.");
-    db.prepare("DELETE FROM shipping_rates WHERE id = ?").run(id);
-    writeAudit(
+    await db.prepare("DELETE FROM shipping_rates WHERE id = ?").run(id);
+    await writeAudit(
       {
         actor,
         action: "shipping.rate.deleted",
@@ -426,7 +437,7 @@ export const deleteShippingRate = (id: string, actor: string): void => {
   });
 };
 
-export const quoteCheckoutWithConfig = (
+export const quoteCheckoutWithConfig = async (
   input: {
     subtotal: number;
     discount: number;
@@ -434,15 +445,15 @@ export const quoteCheckoutWithConfig = (
     location: ShippingLocation;
     selectedShippingRateId?: string | null | undefined;
   },
-  database?: DatabaseSync,
-): CheckoutPricingQuote => {
+  database?: Db,
+): Promise<CheckoutPricingQuote> => {
   const db = database ?? openDb();
-  const zones = listShippingZones(db);
+  const zones = await listShippingZones(db);
   const rates = zones.flatMap((zone) => zone.rates);
   return priceCheckout({
     ...input,
     zones,
     rates,
-    taxSettings: loadTaxSettings(db),
+    taxSettings: await loadTaxSettings(db),
   });
 };

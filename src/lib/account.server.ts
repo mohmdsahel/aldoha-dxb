@@ -139,7 +139,7 @@ export type AccountOverview = {
 type Row = Record<string, unknown>;
 
 export const getAccountOverview = async (): Promise<AccountOverview> => {
-  const user = requireUser();
+  const user = await requireUser();
   const db = getDb();
   const orders = await import("./orders.server");
   const returns = await import("./returns.server");
@@ -147,10 +147,11 @@ export const getAccountOverview = async (): Promise<AccountOverview> => {
   const fulfillment = await import("./fulfillment.server");
   const orderEvents = await import("./order-events.server");
 
-  const orderRows = orders.listOrders({ userId: user.id, limit: 200 });
-  const myOrders: AccountOrder[] = orderRows.map((order) => {
-    const shipmentState = fulfillment.getOrderShipmentState(order);
-    return {
+  const orderRows = await orders.listOrders({ userId: user.id, limit: 200 });
+  const myOrders: AccountOrder[] = [];
+  for (const order of orderRows) {
+    const shipmentState = await fulfillment.getOrderShipmentState(order);
+    myOrders.push({
       id: order.id,
       reference: order.reference,
       createdAt: order.createdAt,
@@ -171,16 +172,16 @@ export const getAccountOverview = async (): Promise<AccountOverview> => {
       shipments: shipmentState.shipments
         .filter((shipment) => shipment.status !== "cancelled")
         .map(toPublicShipment),
-      events: orderEvents
-        .listOrderEvents(order.id, { visibleOnly: true, limit: 100 })
-        .map(toPublicEvent),
-    };
-  });
-  const documents = invoices.listDocumentsForOrders(orderRows.map((order) => order.id));
+      events: (await orderEvents.listOrderEvents(order.id, { visibleOnly: true, limit: 100 })).map(
+        toPublicEvent,
+      ),
+    });
+  }
+  const documents = await invoices.listDocumentsForOrders(orderRows.map((order) => order.id));
 
-  const addressRows = db
+  const addressRows = await db
     .prepare("SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, created_at DESC")
-    .all(user.id) as Row[];
+    .all<Row>(user.id);
   const addresses: AddressRecord[] = addressRows.map((row) => ({
     id: String(row["id"]),
     label: String(row["label"]),
@@ -192,11 +193,11 @@ export const getAccountOverview = async (): Promise<AccountOverview> => {
     isDefault: Number(row["is_default"]) === 1,
   }));
 
-  const methodRows = db
+  const methodRows = await db
     .prepare(
       "SELECT * FROM payment_methods WHERE user_id = ? ORDER BY is_default DESC, created_at DESC",
     )
-    .all(user.id) as Row[];
+    .all<Row>(user.id);
   const paymentMethods: SavedPaymentMethod[] = methodRows.map((row) => ({
     id: String(row["id"]),
     brand: String(row["brand"] ?? "card"),
@@ -207,10 +208,10 @@ export const getAccountOverview = async (): Promise<AccountOverview> => {
     createdAt: String(row["created_at"]),
   }));
 
-  const myReturns = returns.listReturnsForUser(user.id, user.email);
-  const refunds = returns
-    .listRefunds()
-    .filter((refund) => orderRows.some((order) => order.id === refund.orderId));
+  const myReturns = await returns.listReturnsForUser(user.id, user.email);
+  const refunds = (await returns.listRefunds()).filter((refund) =>
+    orderRows.some((order) => order.id === refund.orderId),
+  );
 
   return {
     user,
@@ -224,12 +225,12 @@ export const getAccountOverview = async (): Promise<AccountOverview> => {
 };
 
 export const getAccountDocument = async (id: string): Promise<AnyTaxDocument> => {
-  const user = requireUser();
+  const user = await requireUser();
   const invoices = await import("./invoices.server");
   const orders = await import("./orders.server");
-  const document = invoices.getDocumentById(id);
+  const document = await invoices.getDocumentById(id);
   if (!document) throw new Error("Document not found.");
-  const order = orders.getOrder(document.orderId);
+  const order = await orders.getOrder(document.orderId);
   const ownsOrder =
     order !== null &&
     ((order.userId !== null && order.userId === user.id) ||
@@ -238,12 +239,15 @@ export const getAccountDocument = async (id: string): Promise<AnyTaxDocument> =>
   return document;
 };
 
-export const updateProfile = (input: { name: string; phone: string }): SessionUser => {
-  const user = requireUser();
-  getDb()
+export const updateProfile = async (input: {
+  name: string;
+  phone: string;
+}): Promise<SessionUser> => {
+  const user = await requireUser();
+  await getDb()
     .prepare("UPDATE users SET name = ?, phone = ?, updated_at = ? WHERE id = ?")
     .run(input.name.trim(), input.phone.trim(), nowIso(), user.id);
-  recordAudit({
+  await recordAudit({
     actor: `user:${user.id}`,
     action: "user.profile_updated",
     entity: "user",
@@ -252,22 +256,23 @@ export const updateProfile = (input: { name: string; phone: string }): SessionUs
   return { ...user, name: input.name.trim(), phone: input.phone.trim() };
 };
 
-export const changePassword = (input: {
+export const changePassword = async (input: {
   currentPassword: string;
   newPassword: string;
-}): { ok: true } => {
-  const user = requireUser();
+}): Promise<{ ok: true }> => {
+  const user = await requireUser();
   const issues = passwordIssues(input.newPassword);
   if (issues[0]) throw new Error(issues[0]);
-  const row = getDb().prepare("SELECT password_hash FROM users WHERE id = ?").get(user.id) as
-    { password_hash: string } | undefined;
+  const row = await getDb()
+    .prepare("SELECT password_hash FROM users WHERE id = ?")
+    .get<{ password_hash: string }>(user.id);
   if (!row || !verifyPassword(input.currentPassword, row.password_hash)) {
     throw new Error("Current password is incorrect.");
   }
-  getDb()
+  await getDb()
     .prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
     .run(hashPassword(input.newPassword), nowIso(), user.id);
-  recordAudit({
+  await recordAudit({
     actor: `user:${user.id}`,
     action: "user.password_changed",
     entity: "user",
@@ -276,7 +281,7 @@ export const changePassword = (input: {
   return { ok: true };
 };
 
-export const addAddress = (input: {
+export const addAddress = async (input: {
   label: string;
   name: string;
   phone: string;
@@ -284,34 +289,36 @@ export const addAddress = (input: {
   city: string;
   country: string;
   isDefault: boolean;
-}): AddressRecord => {
-  const user = requireUser();
+}): Promise<AddressRecord> => {
+  const user = await requireUser();
   const db = getDb();
   const id = randomUUID();
   if (input.isDefault) {
-    db.prepare("UPDATE addresses SET is_default = 0 WHERE user_id = ?").run(user.id);
+    await db.prepare("UPDATE addresses SET is_default = 0 WHERE user_id = ?").run(user.id);
   }
-  db.prepare(
-    `INSERT INTO addresses (id, user_id, label, name, phone, address, city, country, is_default, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    id,
-    user.id,
-    input.label.trim().slice(0, 40) || "Home",
-    input.name.trim(),
-    input.phone.trim(),
-    input.address.trim(),
-    input.city.trim(),
-    input.country.trim(),
-    input.isDefault ? 1 : 0,
-    nowIso(),
-  );
+  await db
+    .prepare(
+      `INSERT INTO addresses (id, user_id, label, name, phone, address, city, country, is_default, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      user.id,
+      input.label.trim().slice(0, 40) || "Home",
+      input.name.trim(),
+      input.phone.trim(),
+      input.address.trim(),
+      input.city.trim(),
+      input.country.trim(),
+      input.isDefault ? 1 : 0,
+      nowIso(),
+    );
   return { id, ...input };
 };
 
-export const deleteAddress = (id: string): { ok: true } => {
-  const user = requireUser();
-  getDb().prepare("DELETE FROM addresses WHERE id = ? AND user_id = ?").run(id, user.id);
+export const deleteAddress = async (id: string): Promise<{ ok: true }> => {
+  const user = await requireUser();
+  await getDb().prepare("DELETE FROM addresses WHERE id = ? AND user_id = ?").run(id, user.id);
   return { ok: true };
 };
 
@@ -324,9 +331,9 @@ export const requestReturn = async (input: {
   }>;
   reason: string;
 }) => {
-  const user = requireUser();
+  const user = await requireUser();
   const returns = await import("./returns.server");
-  const record = returns.createReturnRequest({
+  const record = await returns.createReturnRequest({
     orderId: input.orderId,
     userId: user.id,
     customerEmail: user.email,
@@ -343,7 +350,7 @@ export const requestReturn = async (input: {
 };
 
 export const startSavedMethodSetup = async (): Promise<{ url: string }> => {
-  const user = requireUser();
+  const user = await requireUser();
   const payments = await import("./payments.server");
   const { getRequestUrl } = await import("@tanstack/react-start/server");
   if (!payments.isStripeConfigured()) {
@@ -358,11 +365,9 @@ export const startSavedMethodSetup = async (): Promise<{ url: string }> => {
       metadata: { user_id: user.id },
     });
     customerId = customer.id;
-    db.prepare("UPDATE users SET stripe_customer_id = ?, updated_at = ? WHERE id = ?").run(
-      customerId,
-      nowIso(),
-      user.id,
-    );
+    await db
+      .prepare("UPDATE users SET stripe_customer_id = ?, updated_at = ? WHERE id = ?")
+      .run(customerId, nowIso(), user.id);
   }
   const configured = process.env["APP_ORIGIN"]?.trim();
   let origin: string;
@@ -382,11 +387,11 @@ export const startSavedMethodSetup = async (): Promise<{ url: string }> => {
 };
 
 export const removeSavedMethod = async (id: string): Promise<{ ok: true }> => {
-  const user = requireUser();
+  const user = await requireUser();
   const db = getDb();
-  const row = db
+  const row = await db
     .prepare("SELECT provider_ref FROM payment_methods WHERE id = ? AND user_id = ?")
-    .get(id, user.id) as { provider_ref: string } | undefined;
+    .get<{ provider_ref: string }>(id, user.id);
   if (!row) throw new Error("Saved payment method not found.");
   const payments = await import("./payments.server");
   if (payments.isStripeConfigured()) {
@@ -396,8 +401,8 @@ export const removeSavedMethod = async (id: string): Promise<{ ok: true }> => {
       console.error("Failed to detach Stripe payment method", error);
     }
   }
-  db.prepare("DELETE FROM payment_methods WHERE id = ? AND user_id = ?").run(id, user.id);
-  recordAudit({
+  await db.prepare("DELETE FROM payment_methods WHERE id = ? AND user_id = ?").run(id, user.id);
+  await recordAudit({
     actor: `user:${user.id}`,
     action: "payment_method.removed",
     entity: "payment_method",

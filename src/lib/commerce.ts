@@ -143,7 +143,7 @@ export const startCheckout = createServerFn({ method: "POST" })
       );
     }
 
-    const user = auth.getSessionUser();
+    const user = await auth.getSessionUser();
     const { products } = await catalog.loadCatalogue();
 
     let lines;
@@ -162,7 +162,7 @@ export const startCheckout = createServerFn({ method: "POST" })
     };
     const categoryById = new Map(products.map((product) => [product.id, product.category]));
 
-    const promo = promotions.evaluateForCheckout({
+    const promo = await promotions.evaluateForCheckout({
       lines: lines.map((line) => ({
         productId: line.productId,
         category: categoryById.get(line.productId),
@@ -179,7 +179,7 @@ export const startCheckout = createServerFn({ method: "POST" })
     const discount = Math.min(promo.discount, subtotal);
     let quote;
     try {
-      quote = pricing.quoteCheckoutWithConfig({
+      quote = await pricing.quoteCheckoutWithConfig({
         subtotal,
         discount,
         itemQuantity: lines.reduce((sum, line) => sum + line.quantity, 0),
@@ -202,12 +202,12 @@ export const startCheckout = createServerFn({ method: "POST" })
     const risk = assessOrderRisk({
       email: customer.email,
       ip,
-      recentOrdersByEmail: orders.countRecentOrdersByEmail(customer.email, tenMinutesAgo),
-      recentOrdersByIp: orders.countRecentOrdersByIp(ip, tenMinutesAgo),
+      recentOrdersByEmail: await orders.countRecentOrdersByEmail(customer.email, tenMinutesAgo),
+      recentOrdersByIp: await orders.countRecentOrdersByIp(ip, tenMinutesAgo),
       subtotal: total,
     });
     if (risk.decision === "block") {
-      orders.recordFraudFlag({
+      await orders.recordFraudFlag({
         email: customer.email,
         ip,
         score: risk.score,
@@ -225,7 +225,7 @@ export const startCheckout = createServerFn({ method: "POST" })
     );
     let order;
     try {
-      order = orders.createOrderWithReservation(
+      order = await orders.createOrderWithReservation(
         {
           customer,
           lines,
@@ -255,7 +255,7 @@ export const startCheckout = createServerFn({ method: "POST" })
     }
 
     if (risk.decision === "review") {
-      orders.recordFraudFlag({
+      await orders.recordFraudFlag({
         orderId: order.id,
         email: customer.email,
         ip,
@@ -263,7 +263,7 @@ export const startCheckout = createServerFn({ method: "POST" })
         decision: risk.decision,
         reasons: risk.reasons,
       });
-      orders.recordAudit({
+      await orders.recordAudit({
         actor: "system",
         action: "fraud.review_flagged",
         entity: "order",
@@ -284,7 +284,7 @@ export const startCheckout = createServerFn({ method: "POST" })
           });
           customerId = stripeCustomer.id;
           const { getDb, nowIso } = await import("./db.server");
-          getDb()
+          await getDb()
             .prepare("UPDATE users SET stripe_customer_id = ?, updated_at = ? WHERE id = ?")
             .run(customerId, nowIso(), user.id);
         }
@@ -348,11 +348,11 @@ export const startCheckout = createServerFn({ method: "POST" })
       });
 
       if (!session.url) throw new Error("Stripe did not return a checkout URL");
-      orders.setOrderPaymentRef(order.id, session.id);
+      await orders.setOrderPaymentRef(order.id, session.id);
       return { mode: "stripe", url: session.url, orderId: order.id, reference: order.reference };
     } catch (error) {
       console.error("Failed to create Stripe checkout session", error);
-      orders.setOrderStatus(order.id, "failed", "checkout_session_failed");
+      await orders.setOrderStatus(order.id, "failed", "checkout_session_failed");
       throw new Error("Payment could not be started. Please try again.");
     }
   });
@@ -386,7 +386,7 @@ export const getCheckoutQuote = createServerFn({ method: "POST" })
     const subtotal = totalLines(lines);
     const categoryById = new Map(products.map((product) => [product.id, product.category]));
 
-    const promo = promotions.evaluateForCheckout({
+    const promo = await promotions.evaluateForCheckout({
       lines: lines.map((line) => ({
         productId: line.productId,
         category: categoryById.get(line.productId),
@@ -404,7 +404,7 @@ export const getCheckoutQuote = createServerFn({ method: "POST" })
     const discount = promoError ? 0 : Math.min(promo.discount, subtotal);
 
     try {
-      const quote = pricing.quoteCheckoutWithConfig({
+      const quote = await pricing.quoteCheckoutWithConfig({
         subtotal,
         discount,
         itemQuantity: lines.reduce((sum, line) => sum + line.quantity, 0),
@@ -469,7 +469,7 @@ export const getCheckoutStatus = createServerFn({ method: "POST" })
     const orders = await import("./orders.server");
     const payments = await import("./payments.server");
 
-    let order = orders.getOrderByPaymentRef(data.sessionId);
+    let order = await orders.getOrderByPaymentRef(data.sessionId);
     if (!order) return null;
 
     if (
@@ -482,7 +482,7 @@ export const getCheckoutStatus = createServerFn({ method: "POST" })
         const sessionOrderId = session.metadata?.["order_id"] ?? session.client_reference_id;
         if (sessionOrderId === order.id) {
           if (session.status === "complete" && session.payment_status === "paid") {
-            const updated = orders.markOrderPaid({
+            const updated = await orders.markOrderPaid({
               orderId: order.id,
               provider: "stripe",
               providerRef: session.id,
@@ -499,7 +499,7 @@ export const getCheckoutStatus = createServerFn({ method: "POST" })
               console.error("Email outbox processing failed after checkout confirmation", error);
             }
           } else if (session.status === "expired") {
-            const updated = orders.setOrderStatus(order.id, "expired", "stripe_session_expired");
+            const updated = await orders.setOrderStatus(order.id, "expired", "stripe_session_expired");
             if (updated) order = updated;
           }
         }

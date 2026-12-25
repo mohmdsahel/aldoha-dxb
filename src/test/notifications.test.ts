@@ -1,8 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeDatabase, openDb } from "@/lib/db.server";
+import { openDb } from "@/lib/db.server";
 import {
   emailVerificationEmail,
   orderCancelledEmail,
@@ -31,8 +28,9 @@ import {
 import { createOrder, markOrderPaid } from "@/lib/orders.server";
 import { formatMoneyMinor } from "@/lib/pricing";
 import { saveTaxSettings } from "@/lib/pricing.server";
+import { cleanupTestDatabase, createTestDatabase, type TestDatabase } from "./db-helper";
 
-let dir = "";
+let pg: TestDatabase | undefined;
 let product: { id: string; sku: string; name: string };
 
 const seller: EmailSeller = {
@@ -42,21 +40,30 @@ const seller: EmailSeller = {
   address: "Office 123, Deira, Dubai, UAE",
 };
 
-const rowById = (id: string) =>
-  openDb().prepare("SELECT * FROM email_outbox WHERE id = ?").get(id) as {
-    id: string;
-    status: string;
-    attempts: number;
-    max_attempts: number;
-    last_error: string | null;
-    next_attempt_at: string;
-    provider_message_id: string | null;
-    sent_at: string | null;
-    to_email: string;
-  };
+const rowById = async (id: string) => {
+  const row = await openDb()
+    .prepare("SELECT * FROM email_outbox WHERE id = ?")
+    .get<{
+      id: string;
+      status: string;
+      attempts: number;
+      max_attempts: number;
+      last_error: string | null;
+      next_attempt_at: string;
+      provider_message_id: string | null;
+      sent_at: string | null;
+      to_email: string;
+    }>(id);
+  if (!row) throw new Error(`Expected email outbox row ${id}`);
+  return row;
+};
 
-const countOutbox = () =>
-  Number((openDb().prepare("SELECT COUNT(*) AS n FROM email_outbox").get() as { n: number }).n);
+const countOutbox = async () => {
+  const row = await openDb()
+    .prepare("SELECT COUNT(*) AS n FROM email_outbox")
+    .get<{ n: string }>();
+  return Number(row?.n ?? 0);
+};
 
 const jsonResponse = (body: unknown, status = 200) =>
   ({
@@ -66,17 +73,16 @@ const jsonResponse = (body: unknown, status = 200) =>
     text: async () => JSON.stringify(body),
   }) as unknown as Response;
 
-beforeAll(() => {
-  closeDatabase();
-  dir = mkdtempSync(join(tmpdir(), "aldoha-notifications-"));
-  process.env["ORDERS_DB_PATH"] = join(dir, "notifications.sqlite");
+beforeAll(async () => {
   process.env["APP_ORIGIN"] = "https://shop.aldoha.test";
+  pg = await createTestDatabase();
   const db = openDb();
-  const row = db.prepare("SELECT id, sku, name FROM products LIMIT 1").get() as
-    { id: string; sku: string; name: string } | undefined;
+  const row = await db
+    .prepare("SELECT id, sku, name FROM products LIMIT 1")
+    .get<{ id: string; sku: string; name: string }>();
   if (!row) throw new Error("Expected seeded products");
   product = row;
-  saveTaxSettings(
+  await saveTaxSettings(
     {
       vatEnabled: true,
       vatRateBp: 500,
@@ -91,8 +97,8 @@ beforeAll(() => {
   );
 });
 
-beforeEach(() => {
-  openDb().prepare("DELETE FROM email_outbox").run();
+beforeEach(async () => {
+  await openDb().prepare("DELETE FROM email_outbox").run();
   delete process.env["RESEND_API_KEY"];
   delete process.env["EMAIL_FROM"];
   delete process.env["EMAIL_REPLY_TO"];
@@ -102,11 +108,9 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-afterAll(() => {
-  closeDatabase();
-  delete process.env["ORDERS_DB_PATH"];
+afterAll(async () => {
+  await cleanupTestDatabase(pg);
   delete process.env["APP_ORIGIN"];
-  if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
 describe("transactional email templates", () => {
@@ -352,10 +356,10 @@ describe("email configuration and Resend transport", () => {
 });
 
 describe("email outbox", () => {
-  it("deduplicates enqueue keys and lowercases recipients", () => {
+  it("deduplicates enqueue keys and lowercases recipients", async () => {
     const db = openDb();
     const now = new Date("2026-12-22T10:00:00.000Z");
-    const first = enqueueEmailInTransaction(db, {
+    const first = await enqueueEmailInTransaction(db, {
       template: "order-confirmation",
       toEmail: " Buyer@Example.com ",
       toName: "Buyer",
@@ -365,7 +369,7 @@ describe("email outbox", () => {
       dedupeKey: "order-confirmed:o1",
       now,
     });
-    const second = enqueueEmailInTransaction(db, {
+    const second = await enqueueEmailInTransaction(db, {
       template: "order-confirmation",
       toEmail: "buyer@example.com",
       subject: "Hi again",
@@ -376,9 +380,9 @@ describe("email outbox", () => {
     });
     expect(first.queued).toBe(true);
     expect(second).toEqual({ id: first.id, queued: false });
-    expect(countOutbox()).toBe(1);
-    expect(rowById(first.id).to_email).toBe("buyer@example.com");
-    expect(() =>
+    expect(await countOutbox()).toBe(1);
+    expect((await rowById(first.id)).to_email).toBe("buyer@example.com");
+    await expect(
       enqueueEmailInTransaction(db, {
         template: "bad",
         toEmail: "not-an-email",
@@ -386,19 +390,19 @@ describe("email outbox", () => {
         html: "x",
         text: "x",
       }),
-    ).toThrow(/valid recipient/);
+    ).rejects.toThrow(/valid recipient/);
   });
 
   it("leaves emails queued while Resend is unconfigured", async () => {
     const db = openDb();
-    enqueueEmailInTransaction(db, {
+    await enqueueEmailInTransaction(db, {
       template: "test",
       toEmail: "a@example.com",
       subject: "A",
       html: "A",
       text: "A",
     });
-    enqueueEmailInTransaction(db, {
+    await enqueueEmailInTransaction(db, {
       template: "test",
       toEmail: "b@example.com",
       subject: "B",
@@ -414,14 +418,14 @@ describe("email outbox", () => {
     });
     const nullTransport = await processEmailOutbox({ transport: null });
     expect(nullTransport.configured).toBe(false);
-    expect(countOutbox()).toBe(2);
-    expect(listEmailOutbox({ status: "queued" })).toHaveLength(2);
+    expect(await countOutbox()).toBe(2);
+    expect(await listEmailOutbox({ status: "queued" })).toHaveLength(2);
   });
 
   it("sends due emails once and records provider ids", async () => {
     const db = openDb();
     const now = new Date("2026-12-22T10:00:00.000Z");
-    const { id } = enqueueEmailInTransaction(db, {
+    const { id } = await enqueueEmailInTransaction(db, {
       template: "test",
       toEmail: "a@example.com",
       subject: "Hello",
@@ -449,11 +453,11 @@ describe("email outbox", () => {
       html: "<p>Hello</p>",
       text: "Hello",
     });
-    const sentRow = rowById(id);
+    const sentRow = await rowById(id);
     expect(sentRow.status).toBe("sent");
     expect(sentRow.attempts).toBe(1);
     expect(sentRow.provider_message_id).toBe("resend_a@example.com");
-    expect(sentRow.sent_at).toBe(now.toISOString());
+    expect(new Date(sentRow.sent_at!).toISOString()).toBe(now.toISOString());
 
     const secondRun = await processEmailOutbox({ transport, now, limit: 10 });
     expect(secondRun.processed).toBe(0);
@@ -463,7 +467,7 @@ describe("email outbox", () => {
   it("defers failures with exponential backoff and stops at max attempts", async () => {
     const db = openDb();
     const t0 = new Date("2026-12-22T10:00:00.000Z");
-    const { id } = enqueueEmailInTransaction(db, {
+    const { id } = await enqueueEmailInTransaction(db, {
       template: "test",
       toEmail: "a@example.com",
       subject: "Hello",
@@ -479,11 +483,11 @@ describe("email outbox", () => {
     const first = await processEmailOutbox({ transport: failing, now: t0 });
     expect(first).toMatchObject({ processed: 1, sent: 0, deferred: 1, failed: 0 });
     expect(first.errors[0]?.error).toContain("(500)");
-    const deferredRow = rowById(id);
+    const deferredRow = await rowById(id);
     expect(deferredRow.status).toBe("queued");
     expect(deferredRow.attempts).toBe(1);
     expect(deferredRow.last_error).toContain("upstream down");
-    expect(deferredRow.next_attempt_at).toBe("2026-12-22T10:01:00.000Z");
+    expect(new Date(deferredRow.next_attempt_at).toISOString()).toBe("2026-12-22T10:01:00.000Z");
 
     const tooSoon = await processEmailOutbox({
       transport: failing,
@@ -497,18 +501,18 @@ describe("email outbox", () => {
       now: new Date("2026-12-22T10:02:00.000Z"),
     });
     expect(final).toMatchObject({ processed: 1, sent: 0, deferred: 0, failed: 1 });
-    const failedRow = rowById(id);
+    const failedRow = await rowById(id);
     expect(failedRow.status).toBe("failed");
     expect(failedRow.attempts).toBe(2);
 
-    expect(listEmailOutbox({ status: "failed" }).map((row) => row.id)).toEqual([id]);
-    expect(getEmailStats().counts.failed).toBe(1);
+    expect((await listEmailOutbox({ status: "failed" })).map((row) => row.id)).toEqual([id]);
+    expect((await getEmailStats()).counts.failed).toBe(1);
   });
 
   it("recovers stale sending rows and retries failed rows", async () => {
     const db = openDb();
     const now = new Date("2026-12-22T10:00:00.000Z");
-    const stale = enqueueEmailInTransaction(db, {
+    const stale = await enqueueEmailInTransaction(db, {
       template: "test",
       toEmail: "stale@example.com",
       subject: "Stale",
@@ -516,15 +520,17 @@ describe("email outbox", () => {
       text: "Stale",
       now: new Date("2026-12-22T09:00:00.000Z"),
     });
-    db.prepare(
-      "UPDATE email_outbox SET status = 'sending', attempts = 1, updated_at = ?, next_attempt_at = ? WHERE id = ?",
-    ).run("2026-12-22T09:30:00.000Z", "2026-12-22T09:30:00.000Z", stale.id);
+    await db
+      .prepare(
+        "UPDATE email_outbox SET status = 'sending', attempts = 1, updated_at = ?, next_attempt_at = ? WHERE id = ?",
+      )
+      .run("2026-12-22T09:30:00.000Z", "2026-12-22T09:30:00.000Z", stale.id);
     const transport: EmailTransport = vi.fn(async () => ({ id: "resend_recovered" }));
     const recovered = await processEmailOutbox({ transport, now });
     expect(recovered).toMatchObject({ processed: 1, sent: 1 });
-    expect(rowById(stale.id).status).toBe("sent");
+    expect((await rowById(stale.id)).status).toBe("sent");
 
-    const exhausted = enqueueEmailInTransaction(db, {
+    const exhausted = await enqueueEmailInTransaction(db, {
       template: "test",
       toEmail: "exhausted@example.com",
       subject: "Exhausted",
@@ -533,52 +539,56 @@ describe("email outbox", () => {
       maxAttempts: 1,
       now: new Date("2026-12-22T09:00:00.000Z"),
     });
-    db.prepare(
-      "UPDATE email_outbox SET status = 'sending', attempts = 1, max_attempts = 1, updated_at = ? WHERE id = ?",
-    ).run("2026-12-22T09:30:00.000Z", exhausted.id);
+    await db
+      .prepare(
+        "UPDATE email_outbox SET status = 'sending', attempts = 1, max_attempts = 1, updated_at = ? WHERE id = ?",
+      )
+      .run("2026-12-22T09:30:00.000Z", exhausted.id);
     const afterStale = await processEmailOutbox({
       transport,
       now: new Date("2026-12-22T10:05:00.000Z"),
     });
     expect(afterStale.processed).toBe(0);
-    expect(rowById(exhausted.id).status).toBe("failed");
-    expect(rowById(exhausted.id).last_error).toBe("Delivery timed out.");
+    expect((await rowById(exhausted.id)).status).toBe("failed");
+    expect((await rowById(exhausted.id)).last_error).toBe("Delivery timed out.");
 
-    db.prepare("UPDATE email_outbox SET status = 'failed' WHERE id = ?").run(stale.id);
-    db.prepare("UPDATE email_outbox SET status = 'failed' WHERE id = ?").run(exhausted.id);
-    expect(retryFailedEmailRows()).toBe(2);
-    expect(listEmailOutbox({ status: "queued" })).toHaveLength(2);
-    expect(rowById(exhausted.id).attempts).toBe(0);
-    expect(rowById(exhausted.id).last_error).toBeNull();
+    await db.prepare("UPDATE email_outbox SET status = 'failed' WHERE id = ?").run(stale.id);
+    await db.prepare("UPDATE email_outbox SET status = 'failed' WHERE id = ?").run(exhausted.id);
+    expect(await retryFailedEmailRows()).toBe(2);
+    expect(await listEmailOutbox({ status: "queued" })).toHaveLength(2);
+    expect((await rowById(exhausted.id)).attempts).toBe(0);
+    expect((await rowById(exhausted.id)).last_error).toBeNull();
   });
 
   it("resends individual rows and guards concurrent sending", async () => {
     const db = openDb();
-    const { id } = enqueueEmailInTransaction(db, {
+    const { id } = await enqueueEmailInTransaction(db, {
       template: "test",
       toEmail: "a@example.com",
       subject: "Hello",
       html: "Hello",
       text: "Hello",
     });
-    db.prepare(
-      "UPDATE email_outbox SET status = 'failed', attempts = 5, last_error = 'boom' WHERE id = ?",
-    ).run(id);
-    resendEmailRow(id);
-    const reset = rowById(id);
+    await db
+      .prepare(
+        "UPDATE email_outbox SET status = 'failed', attempts = 5, last_error = 'boom' WHERE id = ?",
+      )
+      .run(id);
+    await resendEmailRow(id);
+    const reset = await rowById(id);
     expect(reset.status).toBe("queued");
     expect(reset.attempts).toBe(0);
     expect(reset.last_error).toBeNull();
 
-    db.prepare("UPDATE email_outbox SET status = 'sending' WHERE id = ?").run(id);
-    expect(() => resendEmailRow(id)).toThrow(/currently being sent/);
-    expect(() => resendEmailRow("missing")).toThrow(/Email not found/);
+    await db.prepare("UPDATE email_outbox SET status = 'sending' WHERE id = ?").run(id);
+    await expect(resendEmailRow(id)).rejects.toThrow(/currently being sent/);
+    await expect(resendEmailRow("missing")).rejects.toThrow(/Email not found/);
   });
 
-  it("reports due counts in stats", () => {
+  it("reports due counts in stats", async () => {
     const db = openDb();
     const now = new Date();
-    enqueueEmailInTransaction(db, {
+    await enqueueEmailInTransaction(db, {
       template: "test",
       toEmail: "due@example.com",
       subject: "Due",
@@ -586,7 +596,7 @@ describe("email outbox", () => {
       text: "Due",
       now,
     });
-    const later = enqueueEmailInTransaction(db, {
+    const later = await enqueueEmailInTransaction(db, {
       template: "test",
       toEmail: "later@example.com",
       subject: "Later",
@@ -594,18 +604,17 @@ describe("email outbox", () => {
       text: "Later",
       now,
     });
-    db.prepare("UPDATE email_outbox SET next_attempt_at = ? WHERE id = ?").run(
-      new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
-      later.id,
-    );
-    const stats = getEmailStats();
+    await db
+      .prepare("UPDATE email_outbox SET next_attempt_at = ? WHERE id = ?")
+      .run(new Date(now.getTime() + 60 * 60 * 1000).toISOString(), later.id);
+    const stats = await getEmailStats();
     expect(stats.counts.queued).toBe(2);
     expect(stats.dueNow).toBe(1);
     expect(stats.configured).toBe(false);
   });
 
   it("queues a single order confirmation when an order is paid", async () => {
-    const order = createOrder({
+    const order = await createOrder({
       customer: {
         name: "Confirmation Buyer",
         email: "Confirmation@Example.com",
@@ -631,7 +640,7 @@ describe("email outbox", () => {
       currency: "AED",
       paymentMode: "stripe",
     });
-    const paid = markOrderPaid({
+    const paid = await markOrderPaid({
       orderId: order.id,
       provider: "stripe",
       providerRef: `cs_conf_${order.id}`,
@@ -640,7 +649,7 @@ describe("email outbox", () => {
       currency: "aed",
     });
     expect(paid?.status).toBe("paid");
-    markOrderPaid({
+    await markOrderPaid({
       orderId: order.id,
       provider: "stripe",
       providerRef: `cs_conf_${order.id}`,
@@ -649,7 +658,7 @@ describe("email outbox", () => {
       currency: "aed",
     });
 
-    const rows = listEmailOutbox({ status: "queued" });
+    const rows = await listEmailOutbox({ status: "queued" });
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
       template: "order-confirmation",
@@ -664,6 +673,8 @@ describe("email outbox", () => {
       transport: vi.fn(async () => ({ id: "resend_confirmation" })),
     });
     expect(sent.sent).toBe(1);
-    expect(listEmailOutbox({ status: "sent" })[0]?.providerMessageId).toBe("resend_confirmation");
+    expect((await listEmailOutbox({ status: "sent" }))[0]?.providerMessageId).toBe(
+      "resend_confirmation",
+    );
   });
 });

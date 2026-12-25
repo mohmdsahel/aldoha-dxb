@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { openDb } from "./db.server";
-import type { DatabaseSync } from "node:sqlite";
+import { openDb, type Db } from "./db.server";
 
 export type OrderEvent = {
   id: string;
@@ -16,7 +15,7 @@ export type OrderEvent = {
 
 type Row = Record<string, unknown>;
 
-export const recordOrderEvent = (
+export const recordOrderEvent = async (
   input: {
     orderId: string;
     type: string;
@@ -27,8 +26,8 @@ export const recordOrderEvent = (
     actor?: string | null;
     createdAt?: string;
   },
-  database?: DatabaseSync,
-): OrderEvent => {
+  database?: Db,
+): Promise<OrderEvent> => {
   const db = database ?? openDb();
   const event: OrderEvent = {
     id: randomUUID(),
@@ -41,20 +40,22 @@ export const recordOrderEvent = (
     actor: input.actor ?? null,
     createdAt: input.createdAt ?? new Date().toISOString(),
   };
-  db.prepare(
-    `INSERT INTO order_events (id, order_id, type, title, description, metadata, visible_to_customer, actor, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    event.id,
-    event.orderId,
-    event.type,
-    event.title,
-    event.description,
-    JSON.stringify(event.metadata),
-    event.visibleToCustomer ? 1 : 0,
-    event.actor,
-    event.createdAt,
-  );
+  await db
+    .prepare(
+      `INSERT INTO order_events (id, order_id, type, title, description, metadata, visible_to_customer, actor, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      event.id,
+      event.orderId,
+      event.type,
+      event.title,
+      event.description,
+      JSON.stringify(event.metadata),
+      event.visibleToCustomer ? 1 : 0,
+      event.actor,
+      event.createdAt,
+    );
   return event;
 };
 
@@ -75,23 +76,23 @@ const rowToEvent = (row: Row): OrderEvent => {
     title: String(row["title"]),
     description: String(row["description"] ?? ""),
     metadata,
-    visibleToCustomer: Number(row["visible_to_customer"] ?? 1) === 1,
+    visibleToCustomer: Boolean(Number(row["visible_to_customer"] ?? 0)),
     actor: row["actor"] ? String(row["actor"]) : null,
     createdAt: String(row["created_at"]),
   };
 };
 
-export const listOrderEvents = (
+export const listOrderEvents = async (
   orderId: string,
   options?: { visibleOnly?: boolean | undefined; limit?: number | undefined },
-): OrderEvent[] => {
+): Promise<OrderEvent[]> => {
   const limit = Math.min(Math.max(options?.limit ?? 200, 1), 500);
-  const rows = openDb()
+  const rows = await openDb()
     .prepare(
       `SELECT * FROM order_events
        WHERE order_id = ? ${options?.visibleOnly ? "AND visible_to_customer = 1" : ""}
-       ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+       ORDER BY created_at ASC, seq ASC LIMIT ?`,
     )
-    .all(orderId, limit) as Row[];
+    .all<Row>(orderId, limit);
   return rows.map(rowToEvent);
 };

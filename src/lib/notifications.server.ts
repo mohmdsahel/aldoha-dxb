@@ -1,5 +1,5 @@
-import type { DatabaseSync } from "node:sqlite";
 import { getRequestUrl } from "@tanstack/react-start/server";
+import type { Db } from "./db.server";
 import { orderTotalAmount } from "./pricing";
 import { loadTaxSettings } from "./pricing.server";
 import type { Order } from "./orders.server";
@@ -78,8 +78,8 @@ export const resolveEmailOrigin = (fallbackOrigin?: string): string => {
 
 const link = (origin: string, path: string): string => (origin ? `${origin}${path}` : path);
 
-const sellerInfo = (db: DatabaseSync): EmailSeller => {
-  const settings = loadTaxSettings(db);
+const sellerInfo = async (db: Db): Promise<EmailSeller> => {
+  const settings = await loadTaxSettings(db);
   return {
     name: settings.sellerName,
     email: settings.sellerEmail || EMAIL,
@@ -102,14 +102,15 @@ const formatDeliveryAddress = (order: Order): string =>
 
 const orderAccountUrl = (origin: string): string => link(origin, "/account?tab=orders");
 
-export const enqueueOrderConfirmationInTransaction = (
-  db: DatabaseSync,
+export const enqueueOrderConfirmationInTransaction = async (
+  db: Db,
   order: Order,
   options?: NotificationOptions,
-): EnqueueResult => {
+): Promise<EnqueueResult> => {
   const origin = resolveEmailOrigin(options?.origin);
-  const invoice = db.prepare("SELECT id, number FROM invoices WHERE order_id = ?").get(order.id) as
-    { id: string; number: string } | undefined;
+  const invoice = await db
+    .prepare("SELECT id, number FROM invoices WHERE order_id = ?")
+    .get<{ id: string; number: string }>(order.id);
   const content = orderConfirmationEmail({
     customerName: order.customer.name,
     orderReference: order.reference,
@@ -133,7 +134,7 @@ export const enqueueOrderConfirmationInTransaction = (
     invoiceNumber: invoice?.number ?? null,
     invoiceUrl: invoice ? link(origin, `/documents/${invoice.id}`) : null,
     orderUrl: orderAccountUrl(origin),
-    seller: sellerInfo(db),
+    seller: await sellerInfo(db),
   });
   return enqueueEmailInTransaction(db, {
     template: "order-confirmation",
@@ -149,12 +150,12 @@ export const enqueueOrderConfirmationInTransaction = (
   });
 };
 
-export const enqueueShipmentShippedInTransaction = (
-  db: DatabaseSync,
+export const enqueueShipmentShippedInTransaction = async (
+  db: Db,
   order: Order,
   shipment: ShipmentEmailInfo,
   options?: NotificationOptions & { remainingItems?: number | undefined },
-): EnqueueResult => {
+): Promise<EnqueueResult> => {
   const origin = resolveEmailOrigin(options?.origin);
   const content = shipmentShippedEmail({
     customerName: order.customer.name,
@@ -167,7 +168,7 @@ export const enqueueShipmentShippedInTransaction = (
     items: shipment.items,
     remainingItems: options?.remainingItems,
     orderUrl: orderAccountUrl(origin),
-    seller: sellerInfo(db),
+    seller: await sellerInfo(db),
   });
   return enqueueEmailInTransaction(db, {
     template: "shipment-shipped",
@@ -183,12 +184,12 @@ export const enqueueShipmentShippedInTransaction = (
   });
 };
 
-export const enqueueShipmentDeliveredInTransaction = (
-  db: DatabaseSync,
+export const enqueueShipmentDeliveredInTransaction = async (
+  db: Db,
   order: Order,
   shipment: ShipmentEmailInfo,
   options?: NotificationOptions,
-): EnqueueResult => {
+): Promise<EnqueueResult> => {
   const origin = resolveEmailOrigin(options?.origin);
   const content = shipmentDeliveredEmail({
     customerName: order.customer.name,
@@ -196,7 +197,7 @@ export const enqueueShipmentDeliveredInTransaction = (
     shipmentReference: shipment.reference,
     carrier: shipment.carrier,
     orderUrl: orderAccountUrl(origin),
-    seller: sellerInfo(db),
+    seller: await sellerInfo(db),
   });
   return enqueueEmailInTransaction(db, {
     template: "shipment-delivered",
@@ -212,12 +213,12 @@ export const enqueueShipmentDeliveredInTransaction = (
   });
 };
 
-export const enqueueOrderCancelledInTransaction = (
-  db: DatabaseSync,
+export const enqueueOrderCancelledInTransaction = async (
+  db: Db,
   order: Order,
   input: { reason: string; refundAmount?: number | undefined; restocked: boolean },
   options?: NotificationOptions,
-): EnqueueResult => {
+): Promise<EnqueueResult> => {
   const origin = resolveEmailOrigin(options?.origin);
   const content = orderCancelledEmail({
     customerName: order.customer.name,
@@ -227,7 +228,7 @@ export const enqueueOrderCancelledInTransaction = (
     refundAmount: input.refundAmount,
     restocked: input.restocked,
     orderUrl: orderAccountUrl(origin),
-    seller: sellerInfo(db),
+    seller: await sellerInfo(db),
   });
   return enqueueEmailInTransaction(db, {
     template: "order-cancelled",
@@ -243,16 +244,16 @@ export const enqueueOrderCancelledInTransaction = (
   });
 };
 
-export const enqueueRefundIssuedInTransaction = (
-  db: DatabaseSync,
+export const enqueueRefundIssuedInTransaction = async (
+  db: Db,
   order: Order,
   refund: RefundEmailInfo,
   options?: NotificationOptions,
-): EnqueueResult => {
+): Promise<EnqueueResult> => {
   const origin = resolveEmailOrigin(options?.origin);
-  const creditNote = db
+  const creditNote = await db
     .prepare("SELECT id, number FROM credit_notes WHERE refund_id = ?")
-    .get(refund.id) as { id: string; number: string } | undefined;
+    .get<{ id: string; number: string }>(refund.id);
   const content = refundIssuedEmail({
     customerName: order.customer.name,
     orderReference: order.reference,
@@ -262,7 +263,7 @@ export const enqueueRefundIssuedInTransaction = (
     creditNoteNumber: creditNote?.number ?? null,
     creditNoteUrl: creditNote ? link(origin, `/documents/${creditNote.id}`) : null,
     orderUrl: orderAccountUrl(origin),
-    seller: sellerInfo(db),
+    seller: await sellerInfo(db),
   });
   return enqueueEmailInTransaction(db, {
     template: "refund-issued",
@@ -278,12 +279,12 @@ export const enqueueRefundIssuedInTransaction = (
   });
 };
 
-export const enqueueReturnUpdateInTransaction = (
-  db: DatabaseSync,
+export const enqueueReturnUpdateInTransaction = async (
+  db: Db,
   order: Order,
   ret: ReturnEmailInfo,
   options?: NotificationOptions,
-): EnqueueResult => {
+): Promise<EnqueueResult> => {
   const origin = resolveEmailOrigin(options?.origin);
   const content = returnUpdateEmail({
     customerName: order.customer.name,
@@ -293,7 +294,7 @@ export const enqueueReturnUpdateInTransaction = (
     adminNote: ret.adminNote,
     items: ret.items,
     orderUrl: orderAccountUrl(origin),
-    seller: sellerInfo(db),
+    seller: await sellerInfo(db),
   });
   return enqueueEmailInTransaction(db, {
     template: "return-update",
@@ -309,19 +310,19 @@ export const enqueueReturnUpdateInTransaction = (
   });
 };
 
-export const enqueuePasswordResetEmailInTransaction = (
-  db: DatabaseSync,
+export const enqueuePasswordResetEmailInTransaction = async (
+  db: Db,
   user: { id: string; email: string; name: string },
   input: { tokenId: string; token: string; expiresMinutes: number },
   options?: NotificationOptions,
-): EnqueueResult => {
+): Promise<EnqueueResult> => {
   const origin = resolveEmailOrigin(options?.origin);
   const resetUrl = link(origin, `/reset-password?token=${encodeURIComponent(input.token)}`);
   const content = passwordResetEmail({
     customerName: user.name,
     resetUrl,
     expiresMinutes: input.expiresMinutes,
-    seller: sellerInfo(db),
+    seller: await sellerInfo(db),
   });
   return enqueueEmailInTransaction(db, {
     template: "password-reset",
@@ -336,19 +337,19 @@ export const enqueuePasswordResetEmailInTransaction = (
   });
 };
 
-export const enqueueEmailVerificationInTransaction = (
-  db: DatabaseSync,
+export const enqueueEmailVerificationInTransaction = async (
+  db: Db,
   user: { id: string; email: string; name: string },
   input: { tokenId: string; token: string; expiresHours: number },
   options?: NotificationOptions,
-): EnqueueResult => {
+): Promise<EnqueueResult> => {
   const origin = resolveEmailOrigin(options?.origin);
   const verifyUrl = link(origin, `/verify-email?token=${encodeURIComponent(input.token)}`);
   const content = emailVerificationEmail({
     customerName: user.name,
     verifyUrl,
     expiresHours: input.expiresHours,
-    seller: sellerInfo(db),
+    seller: await sellerInfo(db),
   });
   return enqueueEmailInTransaction(db, {
     template: "email-verification",

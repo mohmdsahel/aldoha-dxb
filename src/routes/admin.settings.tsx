@@ -70,8 +70,14 @@ function AdminSettingsPage() {
             <SettingRow label="Environment" value={settings.nodeEnv} />
             <SettingRow label="App origin" value={settings.appOrigin ?? "Not set"} />
             <SettingRow
-              label="Database path"
-              value={settings.dbPath ?? "Default (data/orders.sqlite)"}
+              label="Database"
+              value={settings.database ?? "Not configured (set DATABASE_URL)"}
+              ok={Boolean(settings.database)}
+            />
+            <SettingRow
+              label="Catalogue media storage"
+              value={settings.mediaStorage}
+              ok={settings.mediaStorage === "Supabase Storage"}
             />
             <SettingRow
               label="Admin bootstrap configured"

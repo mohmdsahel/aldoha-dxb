@@ -90,7 +90,8 @@ export type ReportSummary = {
 
 export type AdminSettings = {
   appOrigin: string | null;
-  dbPath: string | null;
+  database: string | null;
+  mediaStorage: "Supabase Storage" | "Local disk";
   shopifyConfigured: boolean;
   shopifyStoreDomain: string | null;
   shopifyApiVersion: string | null;
@@ -163,45 +164,48 @@ const rowToUser = (row: Record<string, unknown>): AdminUser => ({
 });
 
 export const getDashboard = async (): Promise<DashboardStats> => {
-  requirePermission("orders.read");
+  await requirePermission("orders.read");
   const orders = await import("./orders.server");
   const payments = await import("./payments.server");
   const focus6 = await import("./focus6.server");
   const shopify = await import("./shopify.server");
   const email = await import("./email.server");
   const database = db();
-  const emailStats = email.getEmailStats();
+  const emailStats = await email.getEmailStats();
 
-  const count = (sql: string) => Number((database.prepare(sql).get() as { n: number }).n);
-  const orderList = orders.listOrders({ limit: 500 });
+  const count = async (sql: string): Promise<number> => {
+    const row = await database.prepare(sql).get<{ n: string }>();
+    return Number(row?.n ?? 0);
+  };
+  const orderList = await orders.listOrders({ limit: 500 });
   const settledOrders = orderList.filter((order) => SETTLED.includes(order.status));
   const revenue = settledOrders.reduce((sum, order) => sum + orderNetAmount(order), 0);
   const taxCollected = settledOrders.reduce(
     (sum, order) => sum + Math.max(0, order.taxAmount ?? 0),
     0,
   );
-  const refundedRow = database
+  const refundedRow = await database
     .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE status = 'succeeded'")
-    .get() as { total: number };
+    .get<{ total: string }>();
 
   return {
-    ordersTotal: count("SELECT COUNT(*) AS n FROM orders"),
-    ordersPaid: count(
+    ordersTotal: await count("SELECT COUNT(*) AS n FROM orders"),
+    ordersPaid: await count(
       "SELECT COUNT(*) AS n FROM orders WHERE status IN ('paid','fulfilled','partially_refunded','refunded','disputed')",
     ),
-    ordersPending: count("SELECT COUNT(*) AS n FROM orders WHERE status = 'pending'"),
+    ordersPending: await count("SELECT COUNT(*) AS n FROM orders WHERE status = 'pending'"),
     revenue,
     taxCollected,
-    refunded: Number(refundedRow.total),
-    disputesOpen: count(
+    refunded: Number(refundedRow?.total ?? 0),
+    disputesOpen: await count(
       "SELECT COUNT(*) AS n FROM disputes WHERE status NOT IN ('won','lost','warning_closed','charge_refunded')",
     ),
-    returnsOpen: count(
+    returnsOpen: await count(
       "SELECT COUNT(*) AS n FROM returns WHERE status IN ('requested','approved','received')",
     ),
-    usersTotal: count("SELECT COUNT(*) AS n FROM users"),
-    activePromotions: count("SELECT COUNT(*) AS n FROM promotions WHERE active = 1"),
-    fraudFlags: count("SELECT COUNT(*) AS n FROM fraud_flags"),
+    usersTotal: await count("SELECT COUNT(*) AS n FROM users"),
+    activePromotions: await count("SELECT COUNT(*) AS n FROM promotions WHERE active = 1"),
+    fraudFlags: await count("SELECT COUNT(*) AS n FROM fraud_flags"),
     recentOrders: orderList.slice(0, 10),
     shopifyConfigured: shopify.isShopifyConfigured(),
     stripeConfigured: payments.isStripeConfigured(),
@@ -217,9 +221,9 @@ export const listAdminOrders = async (filter?: {
   email?: string | undefined;
   limit?: number | undefined;
 }): Promise<Order[]> => {
-  requirePermission("orders.read");
+  await requirePermission("orders.read");
   const orders = await import("./orders.server");
-  return orders.listOrders({
+  return await orders.listOrders({
     status: filter?.status,
     email: filter?.email?.trim() || undefined,
     limit: filter?.limit ?? 200,
@@ -237,10 +241,10 @@ export const updateOrderStatus = async (input: {
   status: OrderStatus;
   reason?: string;
 }): Promise<Order> => {
-  const actor = requirePermission("orders.write");
+  const actor = await requirePermission("orders.write");
   const orders = await import("./orders.server");
   const payments = await import("./payments.server");
-  const order = orders.getOrder(input.orderId);
+  const order = await orders.getOrder(input.orderId);
   if (!order) throw new Error("Order not found.");
   const allowed = ALLOWED_MANUAL_TRANSITIONS[order.status] ?? [];
   if (!allowed.includes(input.status)) {
@@ -263,8 +267,9 @@ export const updateOrderStatus = async (input: {
     order.status === "fulfilled" &&
     Number(
       (
-        db().prepare("SELECT fulfilled_by_shipments FROM orders WHERE id = ?").get(order.id) as
-          { fulfilled_by_shipments: number | null } | undefined
+        await db()
+          .prepare("SELECT fulfilled_by_shipments FROM orders WHERE id = ?")
+          .get<{ fulfilled_by_shipments: boolean | number | null }>(order.id)
       )?.fulfilled_by_shipments ?? 0,
     ) === 1
   ) {
@@ -272,7 +277,7 @@ export const updateOrderStatus = async (input: {
       "This order was fulfilled automatically by its shipments. Cancel a shipment to reopen it.",
     );
   }
-  const updated = orders.setOrderStatus(order.id, input.status, input.reason, {
+  const updated = await orders.setOrderStatus(order.id, input.status, input.reason, {
     actor: `user:${actor.id}`,
     details: { from: order.status },
   });
@@ -289,18 +294,18 @@ const flushEmailOutbox = async (limit = 10): Promise<void> => {
 };
 
 export const listFulfillmentWorkspace = async (): Promise<AdminFulfillmentWorkspace> => {
-  requirePermission("fulfillment.read");
+  await requirePermission("fulfillment.read");
   const orders = await import("./orders.server");
   const fulfillment = await import("./fulfillment.server");
-  const all = orders.listOrders({ limit: 400 });
+  const all = await orders.listOrders({ limit: 400 });
   const queue: AdminFulfillmentQueueItem[] = [];
   for (const order of all) {
     if (order.status !== "paid" && order.status !== "partially_refunded") continue;
-    const state = fulfillment.getOrderShipmentState(order);
+    const state = await fulfillment.getOrderShipmentState(order);
     if (state.summary.status === "fulfilled") continue;
     queue.push({ order, fulfillment: state.summary, shipments: state.shipments });
   }
-  const recentShipments = fulfillment.listShipments({ limit: 100 });
+  const recentShipments = await fulfillment.listShipments({ limit: 100 });
   return { queue, recentShipments };
 };
 
@@ -314,10 +319,10 @@ export const createAdminShipment = async (input: {
   notes?: string | undefined;
   status: "pending" | "shipped";
 }): Promise<Shipment> => {
-  const actor = requirePermission("fulfillment.write");
+  const actor = await requirePermission("fulfillment.write");
   const fulfillment = await import("./fulfillment.server");
   const notifications = await import("./notifications.server");
-  const shipment = fulfillment.createShipment({
+  const shipment = await fulfillment.createShipment({
     orderId: input.orderId,
     items: input.items,
     carrier: input.carrier,
@@ -343,10 +348,10 @@ export const markAdminShipmentShipped = async (
     notes?: string | undefined;
   },
 ): Promise<Shipment> => {
-  const actor = requirePermission("fulfillment.write");
+  const actor = await requirePermission("fulfillment.write");
   const fulfillment = await import("./fulfillment.server");
   const notifications = await import("./notifications.server");
-  const shipment = fulfillment.markShipmentShipped(shipmentId, {
+  const shipment = await fulfillment.markShipmentShipped(shipmentId, {
     ...input,
     actor: `user:${actor.id}`,
     origin: notifications.resolveEmailOrigin(),
@@ -356,10 +361,10 @@ export const markAdminShipmentShipped = async (
 };
 
 export const markAdminShipmentDelivered = async (shipmentId: string): Promise<Shipment> => {
-  const actor = requirePermission("fulfillment.write");
+  const actor = await requirePermission("fulfillment.write");
   const fulfillment = await import("./fulfillment.server");
   const notifications = await import("./notifications.server");
-  const shipment = fulfillment.markShipmentDelivered(shipmentId, {
+  const shipment = await fulfillment.markShipmentDelivered(shipmentId, {
     actor: `user:${actor.id}`,
     origin: notifications.resolveEmailOrigin(),
   });
@@ -371,9 +376,9 @@ export const cancelAdminShipment = async (input: {
   shipmentId: string;
   reason: string;
 }): Promise<Shipment> => {
-  const actor = requirePermission("fulfillment.write");
+  const actor = await requirePermission("fulfillment.write");
   const fulfillment = await import("./fulfillment.server");
-  return fulfillment.cancelShipment(input.shipmentId, {
+  return await fulfillment.cancelShipment(input.shipmentId, {
     reason: input.reason,
     actor: `user:${actor.id}`,
   });
@@ -384,12 +389,12 @@ export const cancelAdminOrder = async (input: {
   reason: string;
   restock: boolean;
 }): Promise<CancelOrderResult> => {
-  const actor = requirePermission("fulfillment.write");
+  const actor = await requirePermission("fulfillment.write");
   const orders = await import("./orders.server");
   const payments = await import("./payments.server");
   const fulfillment = await import("./fulfillment.server");
   const notifications = await import("./notifications.server");
-  const order = orders.getOrder(input.orderId);
+  const order = await orders.getOrder(input.orderId);
   if (!order) throw new Error("Order not found.");
   if (["paid", "fulfilled", "partially_refunded"].includes(order.status)) {
     const { can } = await import("./rbac");
@@ -421,41 +426,41 @@ export const cancelAdminOrder = async (input: {
 };
 
 export const getAdminOrderDetail = async (orderId: string): Promise<AdminOrderDetail> => {
-  requirePermission("fulfillment.read");
+  await requirePermission("fulfillment.read");
   const orders = await import("./orders.server");
   const fulfillment = await import("./fulfillment.server");
   const orderEvents = await import("./order-events.server");
   const returns = await import("./returns.server");
   const invoices = await import("./invoices.server");
-  const order = orders.getOrder(orderId);
+  const order = await orders.getOrder(orderId);
   if (!order) throw new Error("Order not found.");
-  const state = fulfillment.getOrderShipmentState(order);
+  const state = await fulfillment.getOrderShipmentState(order);
   return {
     order,
-    events: orderEvents
-      .listOrderEvents(order.id, { limit: 200 })
-      .map(({ metadata: _metadata, ...event }) => event),
+    events: (await orderEvents.listOrderEvents(order.id, { limit: 200 })).map(
+      ({ metadata: _metadata, ...event }) => event,
+    ),
     shipments: state.shipments,
     fulfillment: state.summary,
-    returns: returns.listReturns().filter((record) => record.orderId === order.id),
-    refunds: returns.listRefunds().filter((refund) => refund.orderId === order.id),
-    documents: invoices.listDocumentsForOrders([order.id]),
+    returns: (await returns.listReturns()).filter((record) => record.orderId === order.id),
+    refunds: (await returns.listRefunds()).filter((refund) => refund.orderId === order.id),
+    documents: await invoices.listDocumentsForOrders([order.id]),
   };
 };
 
 export const getPackingSlip = async (orderId: string): Promise<AdminPackingSlip> => {
-  requirePermission("fulfillment.read");
+  await requirePermission("fulfillment.read");
   const orders = await import("./orders.server");
   const fulfillment = await import("./fulfillment.server");
   const pricing = await import("./pricing.server");
-  const order = orders.getOrder(orderId);
+  const order = await orders.getOrder(orderId);
   if (!order) throw new Error("Order not found.");
-  const state = fulfillment.getOrderShipmentState(order);
+  const state = await fulfillment.getOrderShipmentState(order);
   return {
     order,
     fulfillment: state.summary,
     shipments: state.shipments.filter((shipment) => shipment.status !== "cancelled"),
-    seller: pricing.loadTaxSettings(db()),
+    seller: await pricing.loadTaxSettings(db()),
     generatedAt: nowIso(),
   };
 };
@@ -463,20 +468,20 @@ export const getPackingSlip = async (orderId: string): Promise<AdminPackingSlip>
 export const listAdminEmails = async (filter?: {
   status?: string | undefined;
 }): Promise<AdminEmailWorkspace> => {
-  requirePermission("emails.read");
+  await requirePermission("emails.read");
   const email = await import("./email.server");
   return {
-    rows: email.listEmailOutbox({ status: filter?.status, limit: 300 }),
-    stats: email.getEmailStats(),
-    config: email.getEmailConfigStatus(),
+    rows: await email.listEmailOutbox({ status: filter?.status, limit: 300 }),
+    stats: await email.getEmailStats(),
+    config: await email.getEmailConfigStatus(),
   };
 };
 
 export const resendAdminEmail = async (id: string): Promise<EmailProcessResult> => {
-  const actor = requirePermission("emails.write");
+  const actor = await requirePermission("emails.write");
   const email = await import("./email.server");
-  email.resendEmailRow(id);
-  recordAudit({
+  await email.resendEmailRow(id);
+  await recordAudit({
     actor: `user:${actor.id}`,
     action: "email.resent",
     entity: "email",
@@ -489,10 +494,10 @@ export const retryAdminEmailQueue = async (): Promise<{
   retried: number;
   result: EmailProcessResult;
 }> => {
-  const actor = requirePermission("emails.write");
+  const actor = await requirePermission("emails.write");
   const email = await import("./email.server");
-  const retried = email.retryFailedEmailRows();
-  recordAudit({
+  const retried = await email.retryFailedEmailRows();
+  await recordAudit({
     actor: `user:${actor.id}`,
     action: "email.queue_retried",
     entity: "email",
@@ -504,7 +509,7 @@ export const retryAdminEmailQueue = async (): Promise<{
 };
 
 export const processAdminEmailQueue = async (): Promise<EmailProcessResult> => {
-  requirePermission("emails.write");
+  await requirePermission("emails.write");
   const email = await import("./email.server");
   return email.processEmailOutbox({ limit: 25 });
 };
@@ -521,7 +526,7 @@ export const listInventory = async (
   total: number;
   matching: number;
 }> => {
-  requirePermission("inventory.read");
+  await requirePermission("inventory.read");
   const catalogue = await import("./catalog.server");
   const { live, source } = await catalogue.loadCatalogue();
   const result = await listInventoryItems(input);
@@ -540,15 +545,15 @@ export const adjustInventory = async (input: {
   delta: number;
   reason: string;
 }): Promise<{ ok: true; quantity: number; available: number }> => {
-  const actor = requirePermission("inventory.write");
+  const actor = await requirePermission("inventory.write");
   const reason = input.reason.trim().slice(0, 200) || "manual_adjustment";
-  const result = adjustProductStock({
+  const result = await adjustProductStock({
     productId: input.productId,
     delta: input.delta,
     reason,
     actor: `user:${actor.id}`,
   });
-  recordAudit({
+  await recordAudit({
     actor: `user:${actor.id}`,
     action: "inventory.adjusted",
     entity: "product",
@@ -564,10 +569,10 @@ export const adjustInventory = async (input: {
 };
 
 export const reconcileOrderPayment = async (orderId: string): Promise<Order> => {
-  const actor = requirePermission("payments.write");
+  const actor = await requirePermission("payments.write");
   const orders = await import("./orders.server");
   const payments = await import("./payments.server");
-  const order = orders.getOrder(orderId);
+  const order = await orders.getOrder(orderId);
   if (!order) throw new Error("Order not found.");
   if (order.status !== "pending" || order.paymentMode !== "stripe" || !order.paymentRef) {
     return order;
@@ -577,7 +582,7 @@ export const reconcileOrderPayment = async (orderId: string): Promise<Order> => 
   }
   const session = await payments.retrieveStripeSession(order.paymentRef);
   if (session.status === "complete" && session.payment_status === "paid") {
-    orders.markOrderPaid({
+    await orders.markOrderPaid({
       orderId: order.id,
       provider: "stripe",
       providerRef: session.id,
@@ -586,24 +591,24 @@ export const reconcileOrderPayment = async (orderId: string): Promise<Order> => 
       ...(typeof session.currency === "string" ? { currency: session.currency } : {}),
     });
   } else if (session.status === "expired") {
-    orders.setOrderStatus(order.id, "expired", "manual_reconciliation");
+    await orders.setOrderStatus(order.id, "expired", "manual_reconciliation");
   }
-  recordAudit({
+  await recordAudit({
     actor: `user:${actor.id}`,
     action: "payment.reconciled",
     entity: "order",
     entityId: order.id,
     details: { sessionId: order.paymentRef, sessionStatus: session.status ?? null },
   });
-  return orders.getOrder(order.id)!;
+  return (await orders.getOrder(order.id))!;
 };
 
 export const listAudit = async (limit = 100): Promise<AuditRow[]> => {
-  requirePermission("reports.read");
+  await requirePermission("reports.read");
   const clamped = Math.min(Math.max(limit, 1), 500);
-  const rows = db()
+  const rows = await db()
     .prepare("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ?")
-    .all(clamped) as Array<Record<string, unknown>>;
+    .all<Record<string, unknown>>(clamped);
   return rows.map((row) => {
     let details: string | null = null;
     if (row["details"]) {
@@ -626,24 +631,25 @@ export const listAudit = async (limit = 100): Promise<AuditRow[]> => {
 };
 
 export const getAdminUsers = async (): Promise<AdminUser[]> => {
-  requirePermission("users.read");
-  const rows = db()
+  await requirePermission("users.read");
+  const rows = await db()
     .prepare("SELECT * FROM users ORDER BY created_at DESC LIMIT 500")
-    .all() as Array<Record<string, unknown>>;
+    .all<Record<string, unknown>>();
   return rows.map(rowToUser);
 };
 
 export const setUserRole = async (input: { userId: string; role: Role }): Promise<AdminUser> => {
-  const actor = requirePermission("users.write");
+  const actor = await requirePermission("users.write");
   if (!ROLES.includes(input.role)) throw new Error("Invalid role.");
   if (input.userId === actor.id) throw new Error("You cannot change your own role.");
-  const target = db().prepare("SELECT * FROM users WHERE id = ?").get(input.userId) as
-    Record<string, unknown> | undefined;
+  const target = await db()
+    .prepare("SELECT * FROM users WHERE id = ?")
+    .get<Record<string, unknown>>(input.userId);
   if (!target) throw new Error("User not found.");
-  db()
+  await db()
     .prepare("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")
     .run(input.role, nowIso(), input.userId);
-  recordAudit({
+  await recordAudit({
     actor: `user:${actor.id}`,
     action: "user.role_changed",
     entity: "user",
@@ -651,7 +657,9 @@ export const setUserRole = async (input: { userId: string; role: Role }): Promis
     details: { from: target["role"], to: input.role },
   });
   return rowToUser(
-    db().prepare("SELECT * FROM users WHERE id = ?").get(input.userId) as Record<string, unknown>,
+    (await db()
+      .prepare("SELECT * FROM users WHERE id = ?")
+      .get<Record<string, unknown>>(input.userId))!,
   );
 };
 
@@ -659,17 +667,19 @@ export const setUserStatus = async (input: {
   userId: string;
   status: "active" | "suspended";
 }): Promise<AdminUser> => {
-  const actor = requirePermission("users.write");
+  const actor = await requirePermission("users.write");
   if (input.userId === actor.id) throw new Error("You cannot change your own account status.");
-  const target = db().prepare("SELECT id FROM users WHERE id = ?").get(input.userId);
+  const target = await db()
+    .prepare("SELECT id FROM users WHERE id = ?")
+    .get<{ id: string }>(input.userId);
   if (!target) throw new Error("User not found.");
-  db()
+  await db()
     .prepare("UPDATE users SET status = ?, updated_at = ? WHERE id = ?")
     .run(input.status, nowIso(), input.userId);
   if (input.status === "suspended") {
-    db().prepare("DELETE FROM sessions WHERE user_id = ?").run(input.userId);
+    await db().prepare("DELETE FROM sessions WHERE user_id = ?").run(input.userId);
   }
-  recordAudit({
+  await recordAudit({
     actor: `user:${actor.id}`,
     action: "user.status_changed",
     entity: "user",
@@ -677,16 +687,18 @@ export const setUserStatus = async (input: {
     details: { status: input.status },
   });
   return rowToUser(
-    db().prepare("SELECT * FROM users WHERE id = ?").get(input.userId) as Record<string, unknown>,
+    (await db()
+      .prepare("SELECT * FROM users WHERE id = ?")
+      .get<Record<string, unknown>>(input.userId))!,
   );
 };
 
 export const getReports = async (): Promise<ReportSummary> => {
-  requirePermission("reports.read");
+  await requirePermission("reports.read");
   const orders = await import("./orders.server");
   const { shopProducts } = await import("./shop-data");
   const categoryById = new Map(shopProducts.map((product) => [product.id, product.category]));
-  const all = orders.listOrders({ limit: 1000 });
+  const all = await orders.listOrders({ limit: 1000 });
   const settled = all.filter((order) => SETTLED.includes(order.status));
 
   const byDayMap = new Map<string, { orders: number; revenue: number }>();
@@ -727,15 +739,15 @@ export const getReports = async (): Promise<ReportSummary> => {
     }
   }
 
-  const refundedRow = db()
+  const refundedRow = await db()
     .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE status = 'succeeded'")
-    .get() as { total: number };
+    .get<{ total: string }>();
 
   return {
     revenue,
     taxCollected,
     discounts,
-    refunds: Number(refundedRow.total),
+    refunds: Number(refundedRow?.total ?? 0),
     orderCount: settled.length,
     averageOrderValue: settled.length ? Math.round(revenue / settled.length) : 0,
     byDay: [...byDayMap.entries()]
@@ -755,17 +767,20 @@ export const getReports = async (): Promise<ReportSummary> => {
 };
 
 export const getAdminSettings = async (): Promise<AdminSettings> => {
-  requirePermission("settings.read");
+  await requirePermission("settings.read");
   const payments = await import("./payments.server");
   const focus6 = await import("./focus6.server");
   const shopify = await import("./shopify.server");
   const email = await import("./email.server");
   const shopifyCfg = shopify.shopifyConfig();
-  const emailConfigStatus = email.getEmailConfigStatus();
-  const emailStats = email.getEmailStats();
+  const emailConfigStatus = await email.getEmailConfigStatus();
+  const emailStats = await email.getEmailStats();
   return {
     appOrigin: process.env["APP_ORIGIN"]?.trim() || null,
-    dbPath: process.env["ORDERS_DB_PATH"]?.trim() || null,
+    database: process.env["DATABASE_URL"]?.trim() ? "Supabase Postgres" : null,
+    mediaStorage: (await import("./media.server")).supabaseStorageConfig()
+      ? "Supabase Storage"
+      : "Local disk",
     shopifyConfigured: shopifyCfg !== null,
     shopifyStoreDomain: shopifyCfg?.domain ?? null,
     shopifyApiVersion: shopifyCfg?.apiVersion ?? null,
@@ -799,10 +814,10 @@ export const listFraudFlags = async (): Promise<
     createdAt: string;
   }>
 > => {
-  requirePermission("orders.read");
-  const rows = db()
+  await requirePermission("orders.read");
+  const rows = await db()
     .prepare("SELECT * FROM fraud_flags ORDER BY created_at DESC LIMIT 200")
-    .all() as Array<Record<string, unknown>>;
+    .all<Record<string, unknown>>();
   return rows.map((row) => ({
     id: String(row["id"]),
     orderId: row["order_id"] ? String(row["order_id"]) : null,

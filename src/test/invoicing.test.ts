@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { closeDatabase, openDb } from "@/lib/db.server";
+import { openDb } from "@/lib/db.server";
 import { allocateCreditNoteTax, formatDocumentNumber } from "@/lib/invoicing";
 import {
   getCreditNoteForRefund,
@@ -14,16 +11,22 @@ import {
 import { createOrder, markOrderPaid, type OrderLine } from "@/lib/orders.server";
 import { saveTaxSettings } from "@/lib/pricing.server";
 import { syncRefundFromProvider } from "@/lib/returns.server";
+import { cleanupTestDatabase, createTestDatabase, type TestDatabase } from "./db-helper";
 
-let dir = "";
+let pg: TestDatabase | undefined;
 let product: { id: string; sku: string; name: string };
 let orderLine: OrderLine;
 const year = new Date().getFullYear();
 
-const count = (sql: string) => Number((openDb().prepare(sql).get() as { n: number }).n);
+const count = async (sql: string) => {
+  const row = await openDb()
+    .prepare(sql)
+    .get<{ n: string }>();
+  return Number(row?.n ?? 0);
+};
 
-const createTestOrder = (email: string, providerRef: string) => {
-  const order = createOrder({
+const createTestOrder = async (email: string, providerRef: string) => {
+  const order = await createOrder({
     customer: {
       name: "Invoice Buyer",
       email,
@@ -47,7 +50,7 @@ const createTestOrder = (email: string, providerRef: string) => {
     currency: "AED",
     paymentMode: "stripe",
   });
-  const paid = markOrderPaid({
+  const paid = await markOrderPaid({
     orderId: order.id,
     provider: "stripe",
     providerRef,
@@ -58,14 +61,12 @@ const createTestOrder = (email: string, providerRef: string) => {
   return { order: paid ?? order, providerRef };
 };
 
-beforeAll(() => {
-  closeDatabase();
-  dir = mkdtempSync(join(tmpdir(), "aldoha-invoicing-"));
-  process.env["ORDERS_DB_PATH"] = join(dir, "invoicing.sqlite");
+beforeAll(async () => {
+  pg = await createTestDatabase();
   const db = openDb();
-  const row = db.prepare("SELECT id, sku, name FROM products LIMIT 1").get() as
-    | { id: string; sku: string; name: string }
-    | undefined;
+  const row = await db
+    .prepare("SELECT id, sku, name FROM products LIMIT 1")
+    .get<{ id: string; sku: string; name: string }>();
   if (!row) throw new Error("Expected seeded products");
   product = row;
   orderLine = {
@@ -76,7 +77,7 @@ beforeAll(() => {
     unitAmount: 10000,
     quantity: 1,
   };
-  saveTaxSettings(
+  await saveTaxSettings(
     {
       vatEnabled: true,
       vatRateBp: 500,
@@ -91,10 +92,8 @@ beforeAll(() => {
   );
 });
 
-afterAll(() => {
-  closeDatabase();
-  delete process.env["ORDERS_DB_PATH"];
-  if (dir) rmSync(dir, { recursive: true, force: true });
+afterAll(async () => {
+  await cleanupTestDatabase(pg);
 });
 
 describe("document numbering and VAT allocation helpers", () => {
@@ -127,9 +126,9 @@ describe("document numbering and VAT allocation helpers", () => {
 });
 
 describe("automatic tax invoices and credit notes", () => {
-  it("issues a tax invoice when an order is paid and stays idempotent on retries", () => {
-    const { order } = createTestOrder("buyer1@example.com", "cs_test_invoice_1");
-    const invoice = getInvoiceForOrder(order.id);
+  it("issues a tax invoice when an order is paid and stays idempotent on retries", async () => {
+    const { order } = await createTestOrder("buyer1@example.com", "cs_test_invoice_1");
+    const invoice = await getInvoiceForOrder(order.id);
     expect(invoice).not.toBeNull();
     expect(invoice?.number).toBe(`INV-${year}-000001`);
     expect(invoice?.orderReference).toBe(order.reference);
@@ -165,7 +164,7 @@ describe("automatic tax invoices and credit notes", () => {
       paymentReference: "cs_test_invoice_1",
     });
 
-    const paidAgain = markOrderPaid({
+    const paidAgain = await markOrderPaid({
       orderId: order.id,
       provider: "stripe",
       providerRef: "cs_test_invoice_1",
@@ -173,7 +172,7 @@ describe("automatic tax invoices and credit notes", () => {
       currency: "aed",
     });
     expect(paidAgain?.status).toBe("paid");
-    const settledRetry = markOrderPaid({
+    const settledRetry = await markOrderPaid({
       orderId: order.id,
       provider: "stripe",
       providerRef: "cs_test_other_ref",
@@ -181,16 +180,16 @@ describe("automatic tax invoices and credit notes", () => {
       currency: "aed",
     });
     expect(settledRetry?.status).toBe("paid");
-    expect(count("SELECT COUNT(*) AS n FROM invoices")).toBe(1);
-    expect(getInvoiceForOrder(order.id)?.number).toBe(`INV-${year}-000001`);
+    expect(await count("SELECT COUNT(*) AS n FROM invoices")).toBe(1);
+    expect((await getInvoiceForOrder(order.id))?.number).toBe(`INV-${year}-000001`);
   });
 
-  it("increments invoice numbers for later orders and lists documents for accounts", () => {
-    const { order } = createTestOrder("buyer2@example.com", "cs_test_invoice_2");
-    const invoice = getInvoiceForOrder(order.id);
+  it("increments invoice numbers for later orders and lists documents for accounts", async () => {
+    const { order } = await createTestOrder("buyer2@example.com", "cs_test_invoice_2");
+    const invoice = await getInvoiceForOrder(order.id);
     expect(invoice?.number).toBe(`INV-${year}-000002`);
 
-    const listed = listDocumentsForOrders([order.id]);
+    const listed = await listDocumentsForOrders([order.id]);
     expect(listed).toHaveLength(1);
     expect(listed[0]).toMatchObject({
       kind: "invoice",
@@ -202,32 +201,34 @@ describe("automatic tax invoices and credit notes", () => {
     });
   });
 
-  it("issues credit notes for successful refunds with proportional VAT allocation", () => {
-    const { order } = createTestOrder("buyer3@example.com", "cs_test_refund_order");
-    const invoice = getInvoiceForOrder(order.id);
+  it("issues credit notes for successful refunds with proportional VAT allocation", async () => {
+    const { order } = await createTestOrder("buyer3@example.com", "cs_test_refund_order");
+    const invoice = await getInvoiceForOrder(order.id);
     expect(invoice?.number).toBe(`INV-${year}-000003`);
     const db = openDb();
-    const payment = db
+    const payment = await db
       .prepare("SELECT id FROM payments WHERE order_id = ? ORDER BY created_at DESC LIMIT 1")
-      .get(order.id) as { id: string };
+      .get<{ id: string }>(order.id);
     const refundId = randomUUID();
-    db.prepare(
-      `INSERT INTO refunds (id, return_id, order_id, payment_id, amount, currency, reason, provider_ref, status, created_at, updated_at)
-       VALUES (?, NULL, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-    ).run(
-      refundId,
-      order.id,
-      payment.id,
-      6250,
-      "AED",
-      "Damaged item",
-      "re_test_partial_1",
-      new Date().toISOString(),
-      new Date().toISOString(),
-    );
+    await db
+      .prepare(
+        `INSERT INTO refunds (id, return_id, order_id, payment_id, amount, currency, reason, provider_ref, status, created_at, updated_at)
+         VALUES (?, NULL, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+      )
+      .run(
+        refundId,
+        order.id,
+        payment!.id,
+        6250,
+        "AED",
+        "Damaged item",
+        "re_test_partial_1",
+        new Date().toISOString(),
+        new Date().toISOString(),
+      );
 
-    syncRefundFromProvider({ id: "re_test_partial_1", status: "succeeded" });
-    const first = getCreditNoteForRefund(refundId);
+    await syncRefundFromProvider({ id: "re_test_partial_1", status: "succeeded" });
+    const first = await getCreditNoteForRefund(refundId);
     expect(first).not.toBeNull();
     expect(first?.number).toBe(`CN-${year}-000001`);
     expect(first?.invoiceNumber).toBe(invoice?.number);
@@ -241,7 +242,7 @@ describe("automatic tax invoices and credit notes", () => {
     expect(first?.seller).toEqual(invoice?.seller);
     expect(first?.buyer).toEqual(invoice?.buyer);
 
-    syncRefundFromProvider({
+    await syncRefundFromProvider({
       id: "re_test_partial_2",
       payment_intent: "pi_cs_test_refund_order",
       amount: 6250,
@@ -249,16 +250,16 @@ describe("automatic tax invoices and credit notes", () => {
       status: "succeeded",
       reason: "Second partial refund",
     });
-    const secondRow = db
+    const secondRow = await db
       .prepare("SELECT id FROM refunds WHERE provider_ref = ?")
-      .get("re_test_partial_2") as { id: string };
-    const second = getCreditNoteForRefund(secondRow.id);
+      .get<{ id: string }>("re_test_partial_2");
+    const second = await getCreditNoteForRefund(secondRow!.id);
     expect(second?.number).toBe(`CN-${year}-000002`);
     expect(second?.taxAmount).toBe(297);
     expect(second?.total).toBe(6250);
     expect((first?.taxAmount ?? 0) + (second?.taxAmount ?? 0)).toBe(invoice?.taxAmount);
 
-    syncRefundFromProvider({
+    await syncRefundFromProvider({
       id: "re_test_partial_2",
       payment_intent: "pi_cs_test_refund_order",
       amount: 6250,
@@ -266,7 +267,7 @@ describe("automatic tax invoices and credit notes", () => {
       status: "succeeded",
       reason: "Second partial refund",
     });
-    const docs = listTaxDocuments();
+    const docs = await listTaxDocuments();
     expect(docs.creditNotes).toHaveLength(2);
     expect(docs.invoices).toHaveLength(3);
     expect(docs.creditNotes[0]?.taxAmount).toBe(297);

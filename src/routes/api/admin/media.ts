@@ -10,7 +10,7 @@ export const Route = createFileRoute("/api/admin/media")({
         }
         try {
           const auth = await import("@/lib/auth.server");
-          const actor = auth.requirePermission("catalogue.write");
+          const actor = await auth.requirePermission("catalogue.write");
           const media = await import("@/lib/media.server");
           const maxBytes = media.MAX_MEDIA_BYTES;
           const contentLength = Number(request.headers.get("content-length") ?? "0");
@@ -32,7 +32,7 @@ export const Route = createFileRoute("/api/admin/media")({
           }
           const altText = typeof form.get("altText") === "string" ? String(form.get("altText")) : "";
           const bytes = new Uint8Array(await file.arrayBuffer());
-          const asset = media.storeMediaAsset({
+          const asset = await media.storeMediaAsset({
             bytes,
             originalName: file.name || "image",
             altText,

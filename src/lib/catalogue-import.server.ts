@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
-import type { DatabaseSync } from "node:sqlite";
 import type { ProductOption, ProductSpec } from "./catalog-meta";
 import { slugify } from "./catalog-meta";
 import type {
@@ -10,7 +9,7 @@ import type {
   ProductStatus,
 } from "./catalogue-admin";
 import { PRODUCT_STATUSES } from "./catalogue-admin";
-import { getDb, nowIso, transaction } from "./db.server";
+import { getDb, nowIso, transaction, type Db } from "./db.server";
 import { applyInventoryMovement } from "./inventory.server";
 
 export const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
@@ -531,16 +530,27 @@ const validateSpecsJson = (raw: string): { specs: ProductSpec[] } | { error: str
   return { specs };
 };
 
-const validateLocalImagePath = (value: string): string | null => {
+const validateImagePath = (value: string): string | null => {
   const trimmed = value.trim();
   if (!trimmed) return null;
+  if (/^https:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== "https:" || parsed.href.length > 600) {
+        return "Image URL must be a valid https URL.";
+      }
+      return null;
+    } catch {
+      return "Image URL is not valid.";
+    }
+  }
   if (
     !/^\/[A-Za-z0-9][A-Za-z0-9._/-]{0,299}$/.test(trimmed) ||
     trimmed.includes("//") ||
     trimmed.includes("..") ||
     trimmed.endsWith("/")
   ) {
-    return "Image must be a local path starting with / (for example /uploads/catalogue/photo.jpg).";
+    return "Image must be a local path starting with / (for example /uploads/catalogue/photo.jpg) or an https URL.";
   }
   return null;
 };
@@ -570,12 +580,21 @@ const opaqueProductId = (sku: string): string => {
   return `p${fnv1a(sku, 0x811c9dc5).toString(36)}${fnv1a(sku, 0x9e3779b9).toString(36)}`;
 };
 
-const allocateProductId = (db: DatabaseSync, sku: string, reserved: Set<string>): string => {
-  const exists = db.prepare("SELECT 1 AS found FROM products WHERE id = ?");
+const allocateProductId = async (
+  db: Db,
+  sku: string,
+  reserved: Set<string>,
+): Promise<string> => {
   const base = opaqueProductId(sku);
   let candidate = base;
   let suffix = 1;
-  while (reserved.has(candidate) || exists.get(candidate)) {
+  for (;;) {
+    if (!reserved.has(candidate)) {
+      const exists = await db
+        .prepare("SELECT 1 AS found FROM products WHERE id = ?")
+        .get<{ found: number }>(candidate);
+      if (!exists) break;
+    }
     candidate = `${base}-${suffix}`;
     suffix += 1;
   }
@@ -595,14 +614,14 @@ const uniqueSlug = (base: string, taken: Set<string>): string => {
   return candidate;
 };
 
-const loadExistingProducts = (db: DatabaseSync): Map<string, ExistingProduct> => {
-  const rows = db
+const loadExistingProducts = async (db: Db): Promise<Map<string, ExistingProduct>> => {
+  const rows = await db
     .prepare(
       `SELECT p.*, COALESCE(l.quantity, 0) AS quantity, COALESCE(l.reserved, 0) AS reserved
        FROM products p
        LEFT JOIN inventory_levels l ON l.product_id = p.id AND l.warehouse = 'main'`,
     )
-    .all() as Array<Record<string, unknown>>;
+    .all<Record<string, unknown>>();
   const map = new Map<string, ExistingProduct>();
   for (const row of rows) {
     const rawStatus = String(row["status"] ?? "active");
@@ -630,29 +649,29 @@ const loadExistingProducts = (db: DatabaseSync): Map<string, ExistingProduct> =>
   return map;
 };
 
-const loadCategories = (db: DatabaseSync): CategoryRef[] =>
-  (
-    db
-      .prepare(
-        "SELECT slug, title, blurb, image, sort_order FROM categories ORDER BY sort_order ASC, title ASC",
-      )
-      .all() as Array<Record<string, unknown>>
-  ).map((row) => ({
+const loadCategories = async (db: Db): Promise<CategoryRef[]> => {
+  const rows = await db
+    .prepare(
+      "SELECT slug, title, blurb, image, sort_order FROM categories ORDER BY sort_order ASC, title ASC",
+    )
+    .all<Record<string, unknown>>();
+  return rows.map((row) => ({
     slug: String(row["slug"]),
     title: String(row["title"]),
     blurb: String(row["blurb"] ?? ""),
     image: String(row["image"] ?? ""),
     sortOrder: Number(row["sort_order"] ?? 0),
   }));
+};
 
-const prepareImport = (
-  db: DatabaseSync,
+const prepareImport = async (
+  db: Db,
   parsed: ParsedTable,
   options: { createMissingCategories: boolean; mode: "validate" | "apply"; filename: string },
-): PreparedImport => {
+): Promise<PreparedImport> => {
   const columns = resolveColumns(parsed.headers);
-  const existingProducts = loadExistingProducts(db);
-  const existingCategories = loadCategories(db);
+  const existingProducts = await loadExistingProducts(db);
+  const existingCategories = await loadCategories(db);
   const categoryBySlug = new Map(existingCategories.map((category) => [category.slug, category]));
   const categoryByTitle = new Map(
     existingCategories.map((category) => [category.title.trim().toLowerCase(), category]),
@@ -842,7 +861,7 @@ const prepareImport = (
     let image = existing?.image ?? (category?.image || "/light1.png");
     const imageRaw = cell(row, columns["image"]);
     if (imageRaw) {
-      const imageError = validateLocalImagePath(imageRaw);
+      const imageError = validateImagePath(imageRaw);
       if (imageError) addRowError("Image", imageError);
       else image = imageRaw;
     }
@@ -983,26 +1002,28 @@ const prepareImport = (
   };
 };
 
-const writeAudit = (
-  db: DatabaseSync,
+const writeAudit = async (
+  db: Db,
   actor: string,
   action: string,
   entityId: string,
   details: Record<string, unknown>,
-) => {
-  db.prepare(
-    `INSERT INTO audit_logs (id, actor, action, entity, entity_id, details, created_at)
-     VALUES (?, ?, ?, 'catalogue_import', ?, ?, ?)`,
-  ).run(randomUUID(), actor, action, entityId, JSON.stringify(details), nowIso());
+): Promise<void> => {
+  await db
+    .prepare(
+      `INSERT INTO audit_logs (id, actor, action, entity, entity_id, details, created_at)
+       VALUES (?, ?, ?, 'catalogue_import', ?, ?, ?)`,
+    )
+    .run(randomUUID(), actor, action, entityId, JSON.stringify(details), nowIso());
 };
 
-export const runCatalogueImport = (input: {
+export const runCatalogueImport = async (input: {
   bytes: Uint8Array;
   filename: string;
   mode: "validate" | "apply";
   createMissingCategories?: boolean | undefined;
   actor?: string | undefined;
-}): CatalogueImportResult => {
+}): Promise<CatalogueImportResult> => {
   const parsed = parseCatalogueFile({ bytes: input.bytes, filename: input.filename });
   const filename = input.filename.replace(/[\\/]/g, "/").split("/").pop()?.slice(0, 200) || "import";
   const createMissingCategories = input.createMissingCategories === true;
@@ -1010,15 +1031,17 @@ export const runCatalogueImport = (input: {
   const db = getDb();
 
   if (input.mode === "validate") {
-    return prepareImport(db, parsed, {
-      createMissingCategories,
-      mode: "validate",
-      filename,
-    }).result;
+    return (
+      await prepareImport(db, parsed, {
+        createMissingCategories,
+        mode: "validate",
+        filename,
+      })
+    ).result;
   }
 
-  return transaction(db, () => {
-    const prepared = prepareImport(db, parsed, {
+  return transaction(db, async () => {
+    const prepared = await prepareImport(db, parsed, {
       createMissingCategories,
       mode: "apply",
       filename,
@@ -1028,11 +1051,11 @@ export const runCatalogueImport = (input: {
     const now = nowIso();
     const importId = randomUUID();
     const reservedIds = new Set(
-      (db.prepare("SELECT id FROM products").all() as Array<{ id: string }>).map((row) => row.id),
+      (await db.prepare("SELECT id FROM products").all<{ id: string }>()).map((row) => row.id),
     );
 
     for (const category of prepared.categoriesToCreate) {
-      db.prepare(
+      await db.prepare(
         `INSERT INTO categories (slug, title, blurb, image, sort_order, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(
@@ -1052,8 +1075,8 @@ export const runCatalogueImport = (input: {
 
     for (const row of prepared.rows) {
       if (!row.existing) {
-        const productId = allocateProductId(db, row.sku, reservedIds);
-        db.prepare(
+        const productId = await allocateProductId(db, row.sku, reservedIds);
+        await db.prepare(
           `INSERT INTO products
             (id, sku, slug, name, category_slug, description, price_minor, currency, image, options, specs, rating, reviews, status, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?)`,
@@ -1075,7 +1098,7 @@ export const runCatalogueImport = (input: {
         );
         const initialStock = row.targetStock ?? 0;
         if (initialStock > 0) {
-          applyInventoryMovement(db, {
+          await applyInventoryMovement(db, {
             productId,
             sku: row.sku,
             delta: initialStock,
@@ -1087,17 +1110,19 @@ export const runCatalogueImport = (input: {
           });
           stockMovements += 1;
         } else {
-          db.prepare(
-            `INSERT INTO inventory_levels (product_id, warehouse, sku, quantity, reserved, updated_at)
-             VALUES (?, 'main', ?, 0, 0, ?)`,
-          ).run(productId, row.sku, now);
+          await db
+            .prepare(
+              `INSERT INTO inventory_levels (product_id, warehouse, sku, quantity, reserved, updated_at)
+               VALUES (?, 'main', ?, 0, 0, ?)`,
+            )
+            .run(productId, row.sku, now);
         }
         productsCreated += 1;
         continue;
       }
 
       if (row.action === "unchanged") continue;
-      db.prepare(
+      await db.prepare(
         `UPDATE products
          SET slug = ?, name = ?, category_slug = ?, description = ?, price_minor = ?, currency = ?,
              image = ?, options = ?, specs = ?, status = ?, updated_at = ?
@@ -1118,7 +1143,7 @@ export const runCatalogueImport = (input: {
       );
       productsUpdated += 1;
       if (row.stockDelta !== 0) {
-        applyInventoryMovement(db, {
+        await applyInventoryMovement(db, {
           productId: row.existing.id,
           sku: row.existing.sku,
           delta: row.stockDelta,
@@ -1138,7 +1163,7 @@ export const runCatalogueImport = (input: {
       importId,
       stockAdjustmentCount: stockMovements,
     };
-    writeAudit(db, actor, "catalogue.import.applied", importId, {
+    await writeAudit(db, actor, "catalogue.import.applied", importId, {
       filename,
       totalRows: result.totalRows,
       productsCreated,

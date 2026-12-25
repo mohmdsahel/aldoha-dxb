@@ -40,7 +40,7 @@ export const registerAccount = createServerFn({ method: "POST" })
   .validator((data: unknown) => registerSchema.parse(data))
   .handler(async ({ data }): Promise<SessionUser> => {
     const auth = await import("./auth.server");
-    const user = auth.registerUser(data);
+    const user = await auth.registerUser(data);
     await flushOutbox();
     return user;
   });
@@ -49,18 +49,18 @@ export const loginAccount = createServerFn({ method: "POST" })
   .validator((data: unknown) => loginSchema.parse(data))
   .handler(async ({ data }): Promise<SessionUser> => {
     const auth = await import("./auth.server");
-    return auth.loginUser(data);
+    return await auth.loginUser(data);
   });
 
 export const logoutAccount = createServerFn({ method: "POST" }).handler(async () => {
   const auth = await import("./auth.server");
-  return auth.logoutUser();
+  return await auth.logoutUser();
 });
 
 export const getCurrentUser = createServerFn({ method: "GET" }).handler(
   async (): Promise<SessionUser | null> => {
     const auth = await import("./auth.server");
-    return auth.getSessionUser();
+    return await auth.getSessionUser();
   },
 );
 
@@ -69,7 +69,7 @@ export const requestPasswordReset = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<{ ok: true; message: string }> => {
     const auth = await import("./auth.server");
     const recovery = await import("./auth-recovery.server");
-    const result = recovery.requestPasswordReset({
+    const result = await recovery.requestPasswordReset({
       email: data.email,
       ip: auth.clientIp(),
     });
@@ -81,7 +81,7 @@ export const resetPassword = createServerFn({ method: "POST" })
   .validator((data: unknown) => resetPasswordSchema.parse(data))
   .handler(async ({ data }): Promise<{ ok: true }> => {
     const recovery = await import("./auth-recovery.server");
-    const result = recovery.resetPasswordWithToken({
+    const result = await recovery.resetPasswordWithToken({
       token: data.token,
       newPassword: data.newPassword,
     });
@@ -92,16 +92,16 @@ export const verifyEmail = createServerFn({ method: "POST" })
   .validator((data: unknown) => verifyEmailSchema.parse(data))
   .handler(async ({ data }): Promise<{ ok: true; email: string }> => {
     const recovery = await import("./auth-recovery.server");
-    const result = recovery.verifyEmailWithToken({ token: data.token });
+    const result = await recovery.verifyEmailWithToken({ token: data.token });
     return { ok: true, email: result.email };
   });
 
 export const resendVerificationEmail = createServerFn({ method: "POST" }).handler(
   async (): Promise<{ ok: true; alreadyVerified: boolean; message: string }> => {
     const auth = await import("./auth.server");
-    const user = auth.requireUser();
+    const user = await auth.requireUser();
     const recovery = await import("./auth-recovery.server");
-    const result = recovery.resendVerificationEmailForUser({ userId: user.id });
+    const result = await recovery.resendVerificationEmailForUser({ userId: user.id });
     if (!result.alreadyVerified) await flushOutbox();
     return result;
   },

@@ -44,7 +44,12 @@ export default defineConfig(({ command }) => {
         // Redirect TanStack Start's bundled server entry to src/server.ts (our SSR error wrapper).
         server: { entry: "server" },
       }),
-      command === "build" && nitro({ preset: process.env["VERCEL"] ? "vercel" : "node-server" }),
+      command === "build" &&
+        nitro({
+          preset:
+            process.env["NITRO_PRESET"] ||
+            (process.env["VERCEL"] ? "vercel" : process.env["NETLIFY"] ? "netlify" : "node-server"),
+        }),
       viteReact(),
     ],
     server: {

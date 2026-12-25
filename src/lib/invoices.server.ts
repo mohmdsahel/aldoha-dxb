@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import { writeAudit } from "./audit.server";
-import { nowIso, openDb, transaction } from "./db.server";
+import { nowIso, openDb, transaction, type Db } from "./db.server";
 import {
   allocateCreditNoteTax,
   formatDocumentNumber,
@@ -135,26 +134,23 @@ const rowToCreditNote = (row: Row): CreditNoteDocument => {
   };
 };
 
-const nextDocumentNumber = (
-  db: DatabaseSync,
+const nextDocumentNumber = async (
+  db: Db,
   kind: "INV" | "CN",
   issuedAt: string,
-): string => {
+): Promise<string> => {
   const parsed = new Date(issuedAt);
   const year = Number.isNaN(parsed.getTime()) ? new Date().getUTCFullYear() : parsed.getUTCFullYear();
-  const row = db
-    .prepare("SELECT last_sequence FROM document_sequences WHERE kind = ? AND year = ?")
-    .get(kind, year) as { last_sequence: number } | undefined;
-  const next = Number(row?.last_sequence ?? 0) + 1;
-  if (row) {
-    db.prepare(
-      "UPDATE document_sequences SET last_sequence = ? WHERE kind = ? AND year = ?",
-    ).run(next, kind, year);
-  } else {
-    db.prepare(
-      "INSERT INTO document_sequences (kind, year, last_sequence) VALUES (?, ?, ?)",
-    ).run(kind, year, next);
-  }
+  const row = await db
+    .prepare(
+      `INSERT INTO document_sequences (kind, year, last_sequence)
+       VALUES (?, ?, 1)
+       ON CONFLICT (kind, year)
+       DO UPDATE SET last_sequence = document_sequences.last_sequence + 1
+       RETURNING last_sequence`,
+    )
+    .get<{ last_sequence: number }>(kind, year);
+  const next = Number(row?.last_sequence ?? 1);
   return formatDocumentNumber(kind, year, next);
 };
 
@@ -172,8 +168,8 @@ const invoiceLinesFromOrder = (order: Order): DocumentLine[] =>
     };
   });
 
-const sellerSnapshot = (db: DatabaseSync): PartySnapshot => {
-  const settings = loadTaxSettings(db);
+const sellerSnapshot = async (db: Db): Promise<PartySnapshot> => {
+  const settings = await loadTaxSettings(db);
   return {
     name: settings.sellerName,
     trn: settings.sellerTrn,
@@ -198,32 +194,32 @@ const buyerSnapshot = (order: Order): BuyerSnapshot => {
   };
 };
 
-const resolvePaymentReference = (db: DatabaseSync, order: Order): string | null => {
+const resolvePaymentReference = async (db: Db, order: Order): Promise<string | null> => {
   if (order.paymentRef) return order.paymentRef;
-  const row = db
+  const row = await db
     .prepare(
       "SELECT provider_ref FROM payments WHERE order_id = ? AND status = 'succeeded' ORDER BY created_at DESC LIMIT 1",
     )
-    .get(order.id) as { provider_ref: string } | undefined;
+    .get<{ provider_ref: string }>(order.id);
   return row?.provider_ref ?? null;
 };
 
-export const ensureInvoiceForOrderInTransaction = (
-  db: DatabaseSync,
+export const ensureInvoiceForOrderInTransaction = async (
+  db: Db,
   order: Order,
   options?: {
     actor?: string | undefined;
     now?: Date | undefined;
     paymentReference?: string | null | undefined;
   },
-): InvoiceDocument => {
-  const existing = db.prepare("SELECT * FROM invoices WHERE order_id = ?").get(order.id) as
-    | Row
-    | undefined;
+): Promise<InvoiceDocument> => {
+  const existing = await db
+    .prepare("SELECT * FROM invoices WHERE order_id = ?")
+    .get<Row>(order.id);
   if (existing) return rowToInvoice(existing);
 
   const issuedAt = (options?.now ?? new Date()).toISOString();
-  const seller = sellerSnapshot(db);
+  const seller = await sellerSnapshot(db);
   const buyer = buyerSnapshot(order);
   const total = orderTotalAmount(order);
   const taxAmount = Math.max(0, Math.round(Number(order.taxAmount ?? 0)));
@@ -232,39 +228,41 @@ export const ensureInvoiceForOrderInTransaction = (
   const shippingAmount = Math.max(0, Math.round(Number(order.shippingAmount ?? 0)));
   const lines = invoiceLinesFromOrder(order);
   const id = randomUUID();
-  const number = nextDocumentNumber(db, "INV", issuedAt);
-  const paymentReference = options?.paymentReference ?? resolvePaymentReference(db, order);
+  const number = await nextDocumentNumber(db, "INV", issuedAt);
+  const paymentReference = options?.paymentReference ?? (await resolvePaymentReference(db, order));
 
-  db.prepare(
-    `INSERT INTO invoices
-      (id, number, order_id, order_reference, issued_at, currency, seller, buyer, lines,
-       subtotal, discount, shipping_name, shipping_amount, tax_rate_bp, tax_inclusive,
-       taxable_amount, tax_amount, total, payment_reference, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    id,
-    number,
-    order.id,
-    order.reference,
-    issuedAt,
-    order.currency,
-    JSON.stringify(seller),
-    JSON.stringify(buyer),
-    JSON.stringify(lines),
-    order.subtotal,
-    order.discount,
-    order.shippingName ?? null,
-    shippingAmount,
-    Math.max(0, Math.round(Number(order.taxRateBp ?? 0))),
-    order.taxInclusive ? 1 : 0,
-    taxableAmount,
-    taxAmount,
-    total,
-    paymentReference,
-    issuedAt,
-  );
+  await db
+    .prepare(
+      `INSERT INTO invoices
+        (id, number, order_id, order_reference, issued_at, currency, seller, buyer, lines,
+         subtotal, discount, shipping_name, shipping_amount, tax_rate_bp, tax_inclusive,
+         taxable_amount, tax_amount, total, payment_reference, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      number,
+      order.id,
+      order.reference,
+      issuedAt,
+      order.currency,
+      JSON.stringify(seller),
+      JSON.stringify(buyer),
+      JSON.stringify(lines),
+      order.subtotal,
+      order.discount,
+      order.shippingName ?? null,
+      shippingAmount,
+      Math.max(0, Math.round(Number(order.taxRateBp ?? 0))),
+      order.taxInclusive ? 1 : 0,
+      taxableAmount,
+      taxAmount,
+      total,
+      paymentReference,
+      issuedAt,
+    );
 
-  writeAudit(
+  await writeAudit(
     {
       actor: options?.actor ?? "system",
       action: "invoice.issued",
@@ -300,46 +298,44 @@ export const ensureInvoiceForOrderInTransaction = (
   };
 };
 
-export const ensureInvoiceForOrder = (
+export const ensureInvoiceForOrder = async (
   order: Order,
   options?: {
     actor?: string | undefined;
     now?: Date | undefined;
     paymentReference?: string | null | undefined;
   },
-): InvoiceDocument => {
+): Promise<InvoiceDocument> => {
   const db = openDb();
   return transaction(db, () => ensureInvoiceForOrderInTransaction(db, order, options));
 };
 
-export const getInvoiceForOrder = (orderId: string): InvoiceDocument | null => {
-  const row = openDb().prepare("SELECT * FROM invoices WHERE order_id = ?").get(orderId) as
-    | Row
-    | undefined;
+export const getInvoiceForOrder = async (orderId: string): Promise<InvoiceDocument | null> => {
+  const row = await openDb().prepare("SELECT * FROM invoices WHERE order_id = ?").get<Row>(orderId);
   return row ? rowToInvoice(row) : null;
 };
 
-export const getInvoiceById = (id: string): InvoiceDocument | null => {
-  const row = openDb().prepare("SELECT * FROM invoices WHERE id = ?").get(id) as Row | undefined;
+export const getInvoiceById = async (id: string): Promise<InvoiceDocument | null> => {
+  const row = await openDb().prepare("SELECT * FROM invoices WHERE id = ?").get<Row>(id);
   return row ? rowToInvoice(row) : null;
 };
 
-export const getCreditNoteForRefund = (refundId: string): CreditNoteDocument | null => {
-  const row = openDb().prepare("SELECT * FROM credit_notes WHERE refund_id = ?").get(refundId) as
-    | Row
-    | undefined;
+export const getCreditNoteForRefund = async (
+  refundId: string,
+): Promise<CreditNoteDocument | null> => {
+  const row = await openDb()
+    .prepare("SELECT * FROM credit_notes WHERE refund_id = ?")
+    .get<Row>(refundId);
   return row ? rowToCreditNote(row) : null;
 };
 
-export const getCreditNoteById = (id: string): CreditNoteDocument | null => {
-  const row = openDb().prepare("SELECT * FROM credit_notes WHERE id = ?").get(id) as
-    | Row
-    | undefined;
+export const getCreditNoteById = async (id: string): Promise<CreditNoteDocument | null> => {
+  const row = await openDb().prepare("SELECT * FROM credit_notes WHERE id = ?").get<Row>(id);
   return row ? rowToCreditNote(row) : null;
 };
 
-export const getDocumentById = (id: string): AnyTaxDocument | null =>
-  getInvoiceById(id) ?? getCreditNoteById(id);
+export const getDocumentById = async (id: string): Promise<AnyTaxDocument | null> =>
+  (await getInvoiceById(id)) ?? (await getCreditNoteById(id));
 
 const invoiceSummary = (row: Row): DocumentSummary => {
   const buyer = parseBuyer(row["buyer"], {
@@ -391,44 +387,46 @@ const creditSummary = (row: Row): DocumentSummary => {
   };
 };
 
-export const listInvoices = (limit = 250): DocumentSummary[] => {
+export const listInvoices = async (limit = 250): Promise<DocumentSummary[]> => {
   const capped = Math.min(Math.max(1, Math.round(limit)), 1000);
-  const rows = openDb()
+  const rows = await openDb()
     .prepare("SELECT * FROM invoices ORDER BY issued_at DESC, created_at DESC LIMIT ?")
-    .all(capped) as Row[];
+    .all<Row>(capped);
   return rows.map(invoiceSummary);
 };
 
-export const listCreditNotes = (limit = 250): DocumentSummary[] => {
+export const listCreditNotes = async (limit = 250): Promise<DocumentSummary[]> => {
   const capped = Math.min(Math.max(1, Math.round(limit)), 1000);
-  const rows = openDb()
+  const rows = await openDb()
     .prepare("SELECT * FROM credit_notes ORDER BY issued_at DESC, created_at DESC LIMIT ?")
-    .all(capped) as Row[];
+    .all<Row>(capped);
   return rows.map(creditSummary);
 };
 
-export const listTaxDocuments = (
+export const listTaxDocuments = async (
   limit = 250,
-): { invoices: DocumentSummary[]; creditNotes: DocumentSummary[] } => ({
-  invoices: listInvoices(limit),
-  creditNotes: listCreditNotes(limit),
+): Promise<{ invoices: DocumentSummary[]; creditNotes: DocumentSummary[] }> => ({
+  invoices: await listInvoices(limit),
+  creditNotes: await listCreditNotes(limit),
 });
 
-export const listDocumentsForOrders = (orderIds: string[]): DocumentSummary[] => {
+export const listDocumentsForOrders = async (
+  orderIds: string[],
+): Promise<DocumentSummary[]> => {
   const unique = Array.from(new Set(orderIds.filter(Boolean)));
   if (unique.length === 0) return [];
   const db = openDb();
   const placeholders = unique.map(() => "?").join(", ");
-  const invoices = db
+  const invoices = await db
     .prepare(
       `SELECT * FROM invoices WHERE order_id IN (${placeholders}) ORDER BY issued_at DESC, created_at DESC`,
     )
-    .all(...unique) as Row[];
-  const creditNotes = db
+    .all<Row>(...unique);
+  const creditNotes = await db
     .prepare(
       `SELECT * FROM credit_notes WHERE order_id IN (${placeholders}) ORDER BY issued_at DESC, created_at DESC`,
     )
-    .all(...unique) as Row[];
+    .all<Row>(...unique);
   return [...invoices.map(invoiceSummary), ...creditNotes.map(creditSummary)].sort((left, right) =>
     right.issuedAt.localeCompare(left.issuedAt),
   );
@@ -455,23 +453,23 @@ type RefundRow = {
  * allocating VAT proportionally against the original invoice so cumulative
  * credit-note VAT never exceeds the invoiced VAT.
  */
-export const issueCreditNoteForRefundInTransaction = (
-  db: DatabaseSync,
+export const issueCreditNoteForRefundInTransaction = async (
+  db: Db,
   input: {
     refundId: string;
     order: Order;
     actor?: string | undefined;
     now?: Date | undefined;
   },
-): CreditNoteDocument => {
-  const existing = db
+): Promise<CreditNoteDocument> => {
+  const existing = await db
     .prepare("SELECT * FROM credit_notes WHERE refund_id = ?")
-    .get(input.refundId) as Row | undefined;
+    .get<Row>(input.refundId);
   if (existing) return rowToCreditNote(existing);
 
-  const refund = db
+  const refund = await db
     .prepare("SELECT id, return_id, order_id, amount, reason, status FROM refunds WHERE id = ?")
-    .get(input.refundId) as RefundRow | undefined;
+    .get<RefundRow>(input.refundId);
   if (!refund) throw new Error("Refund not found.");
   if (refund.status !== "succeeded") {
     throw new Error("Credit notes can only be issued for succeeded refunds.");
@@ -481,33 +479,33 @@ export const issueCreditNoteForRefundInTransaction = (
   }
 
   const issuedAt = (input.now ?? new Date()).toISOString();
-  const invoice = ensureInvoiceForOrderInTransaction(db, input.order, {
+  const invoice = await ensureInvoiceForOrderInTransaction(db, input.order, {
     actor: input.actor,
     now: input.now ?? new Date(),
   });
 
   const total = Math.max(0, Math.round(Number(refund.amount)));
-  const priorRow = db
+  const priorRow = await db
     .prepare("SELECT COALESCE(SUM(tax_amount), 0) AS total FROM credit_notes WHERE order_id = ?")
-    .get(input.order.id) as { total: number };
-  const cumulativeRow = db
+    .get<{ total: string }>(input.order.id);
+  const cumulativeRow = await db
     .prepare(
       "SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE order_id = ? AND status = 'succeeded'",
     )
-    .get(input.order.id) as { total: number };
+    .get<{ total: string }>(input.order.id);
   const taxAmount = allocateCreditNoteTax({
     invoiceTaxAmount: invoice.taxAmount,
     invoiceTotal: invoice.total,
-    cumulativeRefundAmount: Number(cumulativeRow.total),
-    priorCreditTaxAmount: Number(priorRow.total),
+    cumulativeRefundAmount: Number(cumulativeRow?.total ?? 0),
+    priorCreditTaxAmount: Number(priorRow?.total ?? 0),
   });
   const taxableAmount = Math.max(0, total - taxAmount);
 
   const lines: DocumentLine[] = [];
   if (refund.return_id) {
-    const returnRow = db
+    const returnRow = await db
       .prepare("SELECT items FROM returns WHERE id = ?")
-      .get(refund.return_id) as { items: string } | undefined;
+      .get<{ items: string }>(refund.return_id);
     const items = returnRow ? safeDocumentJson<ReturnItemRow[]>(returnRow.items, []) : [];
     for (const item of items) {
       const options = Object.fromEntries(
@@ -536,35 +534,37 @@ export const issueCreditNoteForRefundInTransaction = (
 
   const reason = refund.reason.trim() || "Customer refund";
   const id = randomUUID();
-  const number = nextDocumentNumber(db, "CN", issuedAt);
+  const number = await nextDocumentNumber(db, "CN", issuedAt);
 
-  db.prepare(
-    `INSERT INTO credit_notes
-      (id, number, invoice_id, invoice_number, order_id, order_reference, refund_id, issued_at, currency,
-       seller, buyer, lines, reason, tax_rate_bp, taxable_amount, tax_amount, total, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    id,
-    number,
-    invoice.id,
-    invoice.number,
-    input.order.id,
-    input.order.reference,
-    refund.id,
-    issuedAt,
-    invoice.currency,
-    JSON.stringify(invoice.seller),
-    JSON.stringify(invoice.buyer),
-    JSON.stringify(lines),
-    reason,
-    invoice.taxRateBp,
-    taxableAmount,
-    taxAmount,
-    total,
-    issuedAt,
-  );
+  await db
+    .prepare(
+      `INSERT INTO credit_notes
+        (id, number, invoice_id, invoice_number, order_id, order_reference, refund_id, issued_at, currency,
+         seller, buyer, lines, reason, tax_rate_bp, taxable_amount, tax_amount, total, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      number,
+      invoice.id,
+      invoice.number,
+      input.order.id,
+      input.order.reference,
+      refund.id,
+      issuedAt,
+      invoice.currency,
+      JSON.stringify(invoice.seller),
+      JSON.stringify(invoice.buyer),
+      JSON.stringify(lines),
+      reason,
+      invoice.taxRateBp,
+      taxableAmount,
+      taxAmount,
+      total,
+      issuedAt,
+    );
 
-  writeAudit(
+  await writeAudit(
     {
       actor: input.actor ?? "system",
       action: "credit_note.issued",
@@ -606,12 +606,12 @@ export const issueCreditNoteForRefundInTransaction = (
   };
 };
 
-export const issueCreditNoteForRefund = (input: {
+export const issueCreditNoteForRefund = async (input: {
   refundId: string;
   order: Order;
   actor?: string | undefined;
   now?: Date | undefined;
-}): CreditNoteDocument => {
+}): Promise<CreditNoteDocument> => {
   const db = openDb();
   return transaction(db, () => issueCreditNoteForRefundInTransaction(db, input));
 };

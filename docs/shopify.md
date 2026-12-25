@@ -77,11 +77,11 @@ missing the app keeps the previous Focus6/built-in + Stripe path.
 ## Local catalogue admin in Shopify mode
 
 The `/admin/catalogue` workspace (product/category CRUD, local media library and
-validated CSV/TSV/XLSX import) reads and writes the local SQLite catalogue. It
+validated CSV/TSV/XLSX import) reads and writes the local Postgres catalogue. It
 does not push changes to Shopify, and `/products` continues to read the Shopify
 Storefront API when Shopify is configured. The UI shows a notice in Shopify
 mode; use Shopify Admin for live product management, or disable Shopify to run
-the catalogue on SQLite (where storefront categories are loaded from the
+the catalogue on Postgres (where storefront categories are loaded from the
 `categories` table, including admin-edited title, blurb, image and sort order).
 
 ## Not implemented yet (next phases)
@@ -91,7 +91,7 @@ the catalogue on SQLite (where storefront categories are loaded from the
   order webhooks → Focus6 with idempotency, stale-update fencing, and separate
   refund vs restock handling. See `docs/architecture.md` for the contract.
 - **Shopify customer accounts and order history**: `/account` login, orders,
-  returns and saved cards still use the local SQLite auth/commerce tables. In
+  returns and saved cards still use the local Postgres auth/commerce tables. In
   Shopify mode, new orders live in Shopify Admin, not in local `/admin/orders`.
 - **Local promotions**: the custom promotion engine is bypassed in Shopify
   mode; discounts are configured in Shopify and applied on Shopify checkout.
@@ -103,7 +103,7 @@ the catalogue on SQLite (where storefront categories are loaded from the
   payment/refund processing and notifications.
 - **Local shipping, VAT and tax documents**: the `/admin/shipping` zones/rates
   and VAT settings, checkout quote, automatic local invoices/credit notes and
-  `/admin/invoices` apply only to the local SQLite/Stripe path. In Shopify mode
+  `/admin/invoices` apply only to the local Postgres/Stripe path. In Shopify mode
   delivery, taxes and totals are calculated by Shopify on its hosted checkout,
   and Shopify Admin owns tax documents; local invoices are not issued for
   Shopify orders.

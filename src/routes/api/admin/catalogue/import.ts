@@ -10,7 +10,7 @@ export const Route = createFileRoute("/api/admin/catalogue/import")({
         }
         try {
           const auth = await import("@/lib/auth.server");
-          const actor = auth.requirePermission("catalogue.write");
+          const actor = await auth.requirePermission("catalogue.write");
           const importer = await import("@/lib/catalogue-import.server");
           const contentLength = Number(request.headers.get("content-length") ?? "0");
           if (contentLength > importer.MAX_IMPORT_BYTES + 512 * 1024) {
@@ -44,7 +44,7 @@ export const Route = createFileRoute("/api/admin/catalogue/import")({
           const actorLabel = `user:${actor.id}`;
           const isApply = rawMode === "apply";
 
-          const result = importer.runCatalogueImport({
+          const result = await importer.runCatalogueImport({
             bytes,
             filename: file.name || "catalogue.csv",
             mode: rawMode,

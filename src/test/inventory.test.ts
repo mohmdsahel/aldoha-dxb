@@ -1,11 +1,7 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
-  applyInventoryMovement,
   adjustProductStock,
+  applyInventoryMovement,
   listInventoryItems,
   loadStoreProducts,
 } from "@/lib/inventory.server";
@@ -16,62 +12,32 @@ import {
   setOrderStatus,
   type OrderLine,
 } from "@/lib/orders.server";
-import { closeDatabase, openDb } from "@/lib/db.server";
+import { openDb, transaction } from "@/lib/db.server";
+import { cleanupTestDatabase, createTestDatabase, type TestDatabase } from "./db-helper";
 
-let dir = "";
+let pg: TestDatabase | undefined;
 
-const count = (sql: string) => Number((openDb().prepare(sql).get() as { n: number }).n);
+const count = async (sql: string) => {
+  const row = await openDb()
+    .prepare(sql)
+    .get<{ n: string }>();
+  return Number(row?.n ?? 0);
+};
 
-beforeAll(() => {
-  closeDatabase();
-  dir = mkdtempSync(join(tmpdir(), "aldoha-inventory-"));
-  const file = join(dir, "legacy.sqlite");
-  process.env["ORDERS_DB_PATH"] = file;
-
-  const legacy = new DatabaseSync(file);
-  legacy.exec(`CREATE TABLE inventory_logs (
-    id TEXT PRIMARY KEY,
-    product_id TEXT NOT NULL,
-    sku TEXT NOT NULL,
-    delta INTEGER NOT NULL,
-    reason TEXT NOT NULL,
-    order_id TEXT,
-    created_at TEXT NOT NULL
-  );`);
-  legacy
-    .prepare(
-      "INSERT INTO inventory_logs (id, product_id, sku, delta, reason, order_id, created_at) VALUES (?, ?, ?, ?, ?, NULL, ?)",
-    )
-    .run("legacy-log-1", "legacy-product", "LEGACY001", 4, "Stock received", "2026-12-17T00:00:00.000Z");
-  legacy.close();
+beforeAll(async () => {
+  pg = await createTestDatabase();
 });
 
-afterAll(() => {
-  closeDatabase();
-  delete process.env["ORDERS_DB_PATH"];
-  if (dir) rmSync(dir, { recursive: true, force: true });
+afterAll(async () => {
+  await cleanupTestDatabase(pg);
 });
 
-describe("Phase 1 SQLite + Drizzle catalogue and inventory", () => {
-  it("migrates legacy inventory logs and seeds all priced products", () => {
-    openDb();
-    expect(count("SELECT COUNT(*) AS n FROM products")).toBe(14420);
-    expect(count("SELECT COUNT(*) AS n FROM categories")).toBe(8);
-    expect(count("SELECT COUNT(*) AS n FROM inventory_levels")).toBe(14420);
-    expect(count("SELECT COUNT(*) AS n FROM inventory_levels WHERE quantity > 0")).toBe(4039);
-
-    const legacy = openDb()
-      .prepare("SELECT * FROM inventory_ledger WHERE id = 'legacy-log-1'")
-      .get() as Record<string, unknown>;
-    expect(legacy["sku"]).toBe("LEGACY001");
-    expect(Number(legacy["delta"])).toBe(4);
-    expect(Number(legacy["balance_after"])).toBe(4);
-    expect(legacy["reference_type"]).toBe("legacy");
-
-    const oldTable = openDb()
-      .prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = 'inventory_logs'")
-      .get();
-    expect(oldTable).toBeUndefined();
+describe("Postgres catalogue and inventory seeding", () => {
+  it("seeds all priced products with categories and inventory levels", async () => {
+    expect(await count("SELECT COUNT(*) AS n FROM products")).toBe(14420);
+    expect(await count("SELECT COUNT(*) AS n FROM categories")).toBe(8);
+    expect(await count("SELECT COUNT(*) AS n FROM inventory_levels")).toBe(14420);
+    expect(await count("SELECT COUNT(*) AS n FROM inventory_levels WHERE quantity > 0")).toBe(4039);
   });
 
   it("loads the database catalogue with stock from inventory levels", async () => {
@@ -84,66 +50,61 @@ describe("Phase 1 SQLite + Drizzle catalogue and inventory", () => {
     expect(soldOut?.inStock).toBe(false);
   });
 
-  it("updates authoritative stock and records ledger balances", () => {
+  it("updates authoritative stock and records ledger balances", async () => {
     const db = openDb();
-    const row = db
+    const row = await db
       .prepare(
         "SELECT p.id, p.sku, l.quantity FROM products p JOIN inventory_levels l ON l.product_id = p.id WHERE p.sku = 'BLB0071'",
       )
-      .get() as { id: string; sku: string; quantity: number };
-    expect(row.quantity).toBe(5);
+      .get<{ id: string; sku: string; quantity: number }>();
+    expect(Number(row!.quantity)).toBe(5);
 
-    db.exec("BEGIN IMMEDIATE");
-    const afterAdd = applyInventoryMovement(db, {
-      productId: row.id,
-      sku: row.sku,
-      delta: 3,
-      reason: "manual_adjustment",
-    });
-    const duplicate = applyInventoryMovement(db, {
-      productId: row.id,
-      sku: row.sku,
-      delta: 1,
-      reason: "manual_adjustment",
-      idempotencyKey: "test-key-1",
-    });
-    const duplicateRetry = applyInventoryMovement(db, {
-      productId: row.id,
-      sku: row.sku,
-      delta: 1,
-      reason: "manual_adjustment",
-      idempotencyKey: "test-key-1",
-    });
-    db.exec("COMMIT");
+    const { afterAdd, duplicate, duplicateRetry } = await transaction(db, async () => ({
+      afterAdd: await applyInventoryMovement(db, {
+        productId: row!.id,
+        sku: row!.sku,
+        delta: 3,
+        reason: "manual_adjustment",
+      }),
+      duplicate: await applyInventoryMovement(db, {
+        productId: row!.id,
+        sku: row!.sku,
+        delta: 1,
+        reason: "manual_adjustment",
+        idempotencyKey: "test-key-1",
+      }),
+      duplicateRetry: await applyInventoryMovement(db, {
+        productId: row!.id,
+        sku: row!.sku,
+        delta: 1,
+        reason: "manual_adjustment",
+        idempotencyKey: "test-key-1",
+      }),
+    }));
     expect(afterAdd?.quantity).toBe(8);
     expect(duplicate?.quantity).toBe(9);
     expect(duplicateRetry?.quantity).toBe(9);
 
-    const ledger = db
-      .prepare("SELECT balance_after FROM inventory_ledger WHERE product_id = ? ORDER BY created_at ASC")
-      .all(row.id) as Array<{ balance_after: number }>;
-    expect(ledger.at(-1)?.balance_after).toBe(9);
+    const ledger = await db
+      .prepare("SELECT balance_after FROM inventory_ledger WHERE product_id = ? ORDER BY seq ASC")
+      .all<{ balance_after: number }>(row!.id);
+    expect(Number(ledger.at(-1)?.balance_after)).toBe(9);
 
-    expect(() =>
+    await expect(
       adjustProductStock({
-        productId: row.id,
+        productId: row!.id,
         delta: -100,
         reason: "bad adjustment",
         actor: "test",
       }),
-    ).toThrow(/cannot go below zero/i);
-    expect(
-      Number(
-        (
-          db
-            .prepare("SELECT quantity FROM inventory_levels WHERE product_id = ?")
-            .get(row.id) as { quantity: number }
-        ).quantity,
-      ),
-    ).toBe(9);
+    ).rejects.toThrow(/cannot go below zero/i);
+    const unchanged = await db
+      .prepare("SELECT quantity FROM inventory_levels WHERE product_id = ?")
+      .get<{ quantity: number }>(row!.id);
+    expect(Number(unchanged!.quantity)).toBe(9);
 
-    const adjusted = adjustProductStock({
-      productId: row.id,
+    const adjusted = await adjustProductStock({
+      productId: row!.id,
       delta: -4,
       reason: "stock count correction",
       actor: "test",
@@ -163,26 +124,33 @@ describe("Phase 1 SQLite + Drizzle catalogue and inventory", () => {
 type TestProduct = { id: string; sku: string; name: string };
 let reservationEmailCounter = 0;
 
-const prepareReservationProduct = (quantity: number, sku = "BLB0040"): TestProduct => {
+const prepareReservationProduct = async (
+  quantity: number,
+  sku = "BLB0040",
+): Promise<TestProduct> => {
   const db = openDb();
-  const product = db
+  const product = await db
     .prepare("SELECT id, sku, name FROM products WHERE sku = ?")
-    .get(sku) as TestProduct | undefined;
+    .get<TestProduct>(sku);
   if (!product) throw new Error(`Missing product ${sku}`);
-  db.prepare("DELETE FROM inventory_reservations WHERE product_id = ?").run(product.id);
-  db.prepare("DELETE FROM inventory_ledger WHERE product_id = ?").run(product.id);
-  db.prepare(
-    "UPDATE inventory_levels SET quantity = ?, reserved = 0, updated_at = ? WHERE product_id = ? AND warehouse = 'main'",
-  ).run(quantity, new Date().toISOString(), product.id);
+  await db.prepare("DELETE FROM inventory_reservations WHERE product_id = ?").run(product.id);
+  await db.prepare("DELETE FROM inventory_ledger WHERE product_id = ?").run(product.id);
+  await db
+    .prepare(
+      "UPDATE inventory_levels SET quantity = ?, reserved = 0, updated_at = ? WHERE product_id = ? AND warehouse = 'main'",
+    )
+    .run(quantity, new Date().toISOString(), product.id);
   return product;
 };
 
-const levelOf = (productId: string) =>
-  openDb()
+const levelOf = async (productId: string) => {
+  const row = await openDb()
     .prepare(
       "SELECT quantity, reserved FROM inventory_levels WHERE product_id = ? AND warehouse = 'main'",
     )
-    .get(productId) as { quantity: number; reserved: number };
+    .get<{ quantity: number; reserved: number }>(productId);
+  return { quantity: Number(row!.quantity), reserved: Number(row!.reserved) };
+};
 
 const lineFor = (product: TestProduct, quantity: number): OrderLine => ({
   productId: product.id,
@@ -193,7 +161,7 @@ const lineFor = (product: TestProduct, quantity: number): OrderLine => ({
   quantity,
 });
 
-const createReservedOrder = (
+const createReservedOrder = async (
   productOrLines: TestProduct | OrderLine[],
   quantity = 1,
   options?: { now?: Date; ttlMinutes?: number },
@@ -223,64 +191,64 @@ const createReservedOrder = (
   );
 };
 
-const ledgerForOrder = (orderId: string) =>
+const ledgerForOrder = async (orderId: string) =>
   openDb()
     .prepare(
-      "SELECT delta, reserved_delta, balance_after, available_after, reason FROM inventory_ledger WHERE order_id = ? ORDER BY rowid ASC",
+      "SELECT delta, reserved_delta, balance_after, available_after, reason FROM inventory_ledger WHERE order_id = ? ORDER BY seq ASC",
     )
-    .all(orderId) as Array<{
-    delta: number;
-    reserved_delta: number;
-    balance_after: number;
-    available_after: number;
-    reason: string;
-  }>;
+    .all<{
+      delta: number;
+      reserved_delta: number;
+      balance_after: number;
+      available_after: number;
+      reason: string;
+    }>(orderId);
 
-const reservationStatus = (orderId: string) =>
-  (
-    openDb()
-      .prepare("SELECT status FROM inventory_reservations WHERE order_id = ?")
-      .get(orderId) as { status: string } | undefined
-  )?.status;
+const reservationStatus = async (orderId: string) => {
+  const row = await openDb()
+    .prepare("SELECT status FROM inventory_reservations WHERE order_id = ?")
+    .get<{ status: string }>(orderId);
+  return row?.status;
+};
 
 describe("stock reservations and oversell protection", () => {
-  it("reserves atomically and rolls back the whole order when stock is short", () => {
-    const product = prepareReservationProduct(3);
+  it("reserves atomically and rolls back the whole order when stock is short", async () => {
+    const product = await prepareReservationProduct(3);
     const now = new Date("2026-12-22T10:00:00.000Z");
-    const first = createReservedOrder(product, 2, { now });
-    expect(levelOf(product.id)).toEqual({ quantity: 3, reserved: 2 });
+    const first = await createReservedOrder(product, 2, { now });
+    expect(await levelOf(product.id)).toEqual({ quantity: 3, reserved: 2 });
 
-    const ordersBefore = count("SELECT COUNT(*) AS n FROM orders");
-    const reservationsBefore = count("SELECT COUNT(*) AS n FROM inventory_reservations");
-    expect(() => createReservedOrder(product, 2, { now })).toThrow(/Only 1 of/);
-    expect(count("SELECT COUNT(*) AS n FROM orders")).toBe(ordersBefore);
-    expect(count("SELECT COUNT(*) AS n FROM inventory_reservations")).toBe(reservationsBefore);
-    expect(levelOf(product.id)).toEqual({ quantity: 3, reserved: 2 });
+    const ordersBefore = await count("SELECT COUNT(*) AS n FROM orders");
+    const reservationsBefore = await count("SELECT COUNT(*) AS n FROM inventory_reservations");
+    await expect(createReservedOrder(product, 2, { now })).rejects.toThrow(/Only 1 of/);
+    expect(await count("SELECT COUNT(*) AS n FROM orders")).toBe(ordersBefore);
+    expect(await count("SELECT COUNT(*) AS n FROM inventory_reservations")).toBe(reservationsBefore);
+    expect(await levelOf(product.id)).toEqual({ quantity: 3, reserved: 2 });
 
-    const finalOrder = createReservedOrder(product, 1, { now });
-    expect(levelOf(product.id)).toEqual({ quantity: 3, reserved: 3 });
-    expect(reservationStatus(first.id)).toBe("active");
-    expect(reservationStatus(finalOrder.id)).toBe("active");
+    const finalOrder = await createReservedOrder(product, 1, { now });
+    expect(await levelOf(product.id)).toEqual({ quantity: 3, reserved: 3 });
+    expect(await reservationStatus(first.id)).toBe("active");
+    expect(await reservationStatus(finalOrder.id)).toBe("active");
 
-    const available = prepareReservationProduct(2, "TCV0059");
-    const other = prepareReservationProduct(0, "BLB0071");
-    const beforeMixed = count("SELECT COUNT(*) AS n FROM orders");
-    expect(() => createReservedOrder([lineFor(available, 1), lineFor(other, 1)], 0)).toThrow(
-      /out of stock/i,
-    );
-    expect(count("SELECT COUNT(*) AS n FROM orders")).toBe(beforeMixed);
-    expect(levelOf(available.id)).toEqual({ quantity: 2, reserved: 0 });
-    expect(levelOf(other.id)).toEqual({ quantity: 0, reserved: 0 });
-    expect(levelOf(product.id)).toEqual({ quantity: 3, reserved: 3 });
+    const available = await prepareReservationProduct(2, "TCV0059");
+    const other = await prepareReservationProduct(0, "BLB0071");
+    const beforeMixed = await count("SELECT COUNT(*) AS n FROM orders");
+    await expect(
+      createReservedOrder([lineFor(available, 1), lineFor(other, 1)], 0),
+    ).rejects.toThrow(/out of stock/i);
+    expect(await count("SELECT COUNT(*) AS n FROM orders")).toBe(beforeMixed);
+    expect(await levelOf(available.id)).toEqual({ quantity: 2, reserved: 0 });
+    expect(await levelOf(other.id)).toEqual({ quantity: 0, reserved: 0 });
+    expect(await levelOf(product.id)).toEqual({ quantity: 3, reserved: 3 });
   });
 
-  it("commits the reservation on payment exactly once and records balanced ledger rows", () => {
-    const product = prepareReservationProduct(5);
-    const order = createReservedOrder(product, 3);
-    expect(levelOf(product.id)).toEqual({ quantity: 5, reserved: 3 });
+  it("commits the reservation on payment exactly once and records balanced ledger rows", async () => {
+    const product = await prepareReservationProduct(5);
+    const order = await createReservedOrder(product, 3);
+    expect(await levelOf(product.id)).toEqual({ quantity: 5, reserved: 3 });
 
     const paymentRef = `cs_reserved_${order.id}`;
-    const paid = markOrderPaid({
+    const paid = await markOrderPaid({
       orderId: order.id,
       provider: "stripe",
       providerRef: paymentRef,
@@ -288,10 +256,10 @@ describe("stock reservations and oversell protection", () => {
       currency: order.currency,
     });
     expect(paid?.status).toBe("paid");
-    expect(levelOf(product.id)).toEqual({ quantity: 2, reserved: 0 });
-    expect(reservationStatus(order.id)).toBe("committed");
+    expect(await levelOf(product.id)).toEqual({ quantity: 2, reserved: 0 });
+    expect(await reservationStatus(order.id)).toBe("committed");
 
-    const rows = ledgerForOrder(order.id);
+    const rows = await ledgerForOrder(order.id);
     expect(rows.map((row) => row.reason)).toEqual(["reservation", "sale"]);
     expect(rows[0]).toMatchObject({
       delta: 0,
@@ -306,7 +274,7 @@ describe("stock reservations and oversell protection", () => {
       available_after: 2,
     });
 
-    const retried = markOrderPaid({
+    const retried = await markOrderPaid({
       orderId: order.id,
       provider: "stripe",
       providerRef: paymentRef,
@@ -314,22 +282,22 @@ describe("stock reservations and oversell protection", () => {
       currency: order.currency,
     });
     expect(retried?.status).toBe("paid");
-    expect(levelOf(product.id)).toEqual({ quantity: 2, reserved: 0 });
-    expect(ledgerForOrder(order.id)).toHaveLength(2);
+    expect(await levelOf(product.id)).toEqual({ quantity: 2, reserved: 0 });
+    expect(await ledgerForOrder(order.id)).toHaveLength(2);
   });
 
   it("expires stale reservations on the next stock read and restores availability", async () => {
-    const product = prepareReservationProduct(4);
+    const product = await prepareReservationProduct(4);
     const past = new Date(Date.now() - 50 * 60_000);
-    const order = createReservedOrder(product, 2, { now: past, ttlMinutes: 40 });
-    expect(levelOf(product.id)).toEqual({ quantity: 4, reserved: 2 });
+    const order = await createReservedOrder(product, 2, { now: past, ttlMinutes: 40 });
+    expect(await levelOf(product.id)).toEqual({ quantity: 4, reserved: 2 });
 
     await listInventoryItems({ query: product.sku, limit: 5 });
-    expect(levelOf(product.id)).toEqual({ quantity: 4, reserved: 0 });
-    expect(reservationStatus(order.id)).toBe("expired");
-    expect(getOrder(order.id)?.status).toBe("expired");
+    expect(await levelOf(product.id)).toEqual({ quantity: 4, reserved: 0 });
+    expect(await reservationStatus(order.id)).toBe("expired");
+    expect((await getOrder(order.id))?.status).toBe("expired");
 
-    const rows = ledgerForOrder(order.id);
+    const rows = await ledgerForOrder(order.id);
     expect(rows.map((row) => row.reason)).toEqual(["reservation", "reservation_expired"]);
     expect(rows[1]).toMatchObject({
       delta: 0,
@@ -338,44 +306,44 @@ describe("stock reservations and oversell protection", () => {
       available_after: 4,
     });
 
-    const replacement = createReservedOrder(product, 4);
-    expect(levelOf(product.id)).toEqual({ quantity: 4, reserved: 4 });
-    expect(reservationStatus(replacement.id)).toBe("active");
+    const replacement = await createReservedOrder(product, 4);
+    expect(await levelOf(product.id)).toEqual({ quantity: 4, reserved: 4 });
+    expect(await reservationStatus(replacement.id)).toBe("active");
   });
 
-  it("releases held stock when checkout fails or an order is cancelled", () => {
-    const product = prepareReservationProduct(6);
-    const failed = createReservedOrder(product, 2);
-    expect(levelOf(product.id)).toEqual({ quantity: 6, reserved: 2 });
-    setOrderStatus(failed.id, "failed", "checkout_session_failed");
-    expect(getOrder(failed.id)?.status).toBe("failed");
-    expect(reservationStatus(failed.id)).toBe("released");
-    expect(levelOf(product.id)).toEqual({ quantity: 6, reserved: 0 });
+  it("releases held stock when checkout fails or an order is cancelled", async () => {
+    const product = await prepareReservationProduct(6);
+    const failed = await createReservedOrder(product, 2);
+    expect(await levelOf(product.id)).toEqual({ quantity: 6, reserved: 2 });
+    await setOrderStatus(failed.id, "failed", "checkout_session_failed");
+    expect((await getOrder(failed.id))?.status).toBe("failed");
+    expect(await reservationStatus(failed.id)).toBe("released");
+    expect(await levelOf(product.id)).toEqual({ quantity: 6, reserved: 0 });
 
-    const cancelled = createReservedOrder(product, 3);
-    setOrderStatus(cancelled.id, "cancelled", "customer_request");
-    expect(levelOf(product.id)).toEqual({ quantity: 6, reserved: 0 });
-    expect(reservationStatus(cancelled.id)).toBe("released");
-    expect(ledgerForOrder(cancelled.id).map((row) => row.reason)).toEqual([
+    const cancelled = await createReservedOrder(product, 3);
+    await setOrderStatus(cancelled.id, "cancelled", "customer_request");
+    expect(await levelOf(product.id)).toEqual({ quantity: 6, reserved: 0 });
+    expect(await reservationStatus(cancelled.id)).toBe("released");
+    expect((await ledgerForOrder(cancelled.id)).map((row) => row.reason)).toEqual([
       "reservation",
       "reservation_released",
     ]);
 
-    const full = createReservedOrder(product, 6);
-    expect(levelOf(product.id)).toEqual({ quantity: 6, reserved: 6 });
-    expect(reservationStatus(full.id)).toBe("active");
+    const full = await createReservedOrder(product, 6);
+    expect(await levelOf(product.id)).toEqual({ quantity: 6, reserved: 6 });
+    expect(await reservationStatus(full.id)).toBe("active");
   });
 
-  it("handles a late payment after expiry with an idempotent fallback sale", () => {
-    const product = prepareReservationProduct(5);
+  it("handles a late payment after expiry with an idempotent fallback sale", async () => {
+    const product = await prepareReservationProduct(5);
     const past = new Date(Date.now() - 60 * 60_000);
-    const order = createReservedOrder(product, 2, { now: past, ttlMinutes: 40 });
-    setOrderStatus(order.id, "expired", "reservation_expired");
-    expect(levelOf(product.id)).toEqual({ quantity: 5, reserved: 0 });
-    expect(reservationStatus(order.id)).toBe("expired");
+    const order = await createReservedOrder(product, 2, { now: past, ttlMinutes: 40 });
+    await setOrderStatus(order.id, "expired", "reservation_expired");
+    expect(await levelOf(product.id)).toEqual({ quantity: 5, reserved: 0 });
+    expect(await reservationStatus(order.id)).toBe("expired");
 
     const paymentRef = `cs_late_${order.id}`;
-    const paid = markOrderPaid({
+    const paid = await markOrderPaid({
       orderId: order.id,
       provider: "stripe",
       providerRef: paymentRef,
@@ -383,8 +351,8 @@ describe("stock reservations and oversell protection", () => {
       currency: order.currency,
     });
     expect(paid?.status).toBe("paid");
-    expect(levelOf(product.id)).toEqual({ quantity: 3, reserved: 0 });
-    const rows = ledgerForOrder(order.id);
+    expect(await levelOf(product.id)).toEqual({ quantity: 3, reserved: 0 });
+    const rows = await ledgerForOrder(order.id);
     expect(rows.map((row) => row.reason)).toEqual([
       "reservation",
       "reservation_expired",
@@ -397,39 +365,39 @@ describe("stock reservations and oversell protection", () => {
       available_after: 3,
     });
 
-    markOrderPaid({
+    await markOrderPaid({
       orderId: order.id,
       provider: "stripe",
       providerRef: paymentRef,
       amount: order.subtotal,
       currency: order.currency,
     });
-    expect(levelOf(product.id)).toEqual({ quantity: 3, reserved: 0 });
-    expect(ledgerForOrder(order.id)).toHaveLength(3);
+    expect(await levelOf(product.id)).toEqual({ quantity: 3, reserved: 0 });
+    expect(await ledgerForOrder(order.id)).toHaveLength(3);
   });
 
-  it("prevents manual adjustments from cutting into reserved stock", () => {
-    const product = prepareReservationProduct(5);
-    const order = createReservedOrder(product, 3);
-    expect(levelOf(product.id)).toEqual({ quantity: 5, reserved: 3 });
+  it("prevents manual adjustments from cutting into reserved stock", async () => {
+    const product = await prepareReservationProduct(5);
+    const order = await createReservedOrder(product, 3);
+    expect(await levelOf(product.id)).toEqual({ quantity: 5, reserved: 3 });
 
-    expect(() =>
+    await expect(
       adjustProductStock({
         productId: product.id,
         delta: -3,
         reason: "count correction",
         actor: "test",
       }),
-    ).toThrow(/reserved/i);
-    expect(levelOf(product.id)).toEqual({ quantity: 5, reserved: 3 });
+    ).rejects.toThrow(/reserved/i);
+    expect(await levelOf(product.id)).toEqual({ quantity: 5, reserved: 3 });
 
-    const adjusted = adjustProductStock({
+    const adjusted = await adjustProductStock({
       productId: product.id,
       delta: -2,
       reason: "count correction",
       actor: "test",
     });
     expect(adjusted).toEqual({ quantity: 3, reserved: 3, available: 0 });
-    expect(reservationStatus(order.id)).toBe("active");
+    expect(await reservationStatus(order.id)).toBe("active");
   });
 });

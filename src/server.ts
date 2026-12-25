@@ -3,12 +3,23 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 
+const supabaseOrigin = (() => {
+  const raw = process.env["SUPABASE_URL"]?.trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:" ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+})();
+
 const CSP = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com",
-  "img-src 'self' data: blob: https://cdn.shopify.com",
+  `img-src 'self' data: blob: https://cdn.shopify.com${supabaseOrigin ? ` ${supabaseOrigin}` : ""}`,
   "connect-src 'self'",
   "frame-ancestors 'none'",
   "base-uri 'self'",

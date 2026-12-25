@@ -1,5 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
-import { openDb } from "./db.server";
+import { openDb, type Db } from "./db.server";
 
 export type EmailOutboxStatus = "queued" | "sending" | "sent" | "failed";
 
@@ -138,8 +137,8 @@ export const sendViaResend = async (
   return { id };
 };
 
-export const enqueueEmailInTransaction = (
-  db: DatabaseSync,
+export const enqueueEmailInTransaction = async (
+  db: Db,
   input: {
     template: string;
     toEmail: string;
@@ -153,7 +152,7 @@ export const enqueueEmailInTransaction = (
     maxAttempts?: number | undefined;
     now?: Date | undefined;
   },
-): { id: string; queued: boolean } => {
+): Promise<{ id: string; queued: boolean }> => {
   const toEmail = input.toEmail.trim().toLowerCase();
   if (!toEmail || !toEmail.includes("@")) {
     throw new Error("Cannot queue an email without a valid recipient address.");
@@ -161,14 +160,15 @@ export const enqueueEmailInTransaction = (
   const now = input.now ?? new Date();
   const timestamp = now.toISOString();
   const existing = input.dedupeKey
-    ? (db.prepare("SELECT id FROM email_outbox WHERE dedupe_key = ?").get(input.dedupeKey) as
-        { id: string } | undefined)
+    ? await db.prepare("SELECT id FROM email_outbox WHERE dedupe_key = ?").get<{ id: string }>(
+        input.dedupeKey,
+      )
     : undefined;
   if (existing) return { id: existing.id, queued: false };
 
   const id = randomOutboxId();
   const maxAttempts = Math.min(Math.max(input.maxAttempts ?? MAX_ATTEMPTS, 1), 20);
-  const result = db
+  const result = await db
     .prepare(
       `INSERT INTO email_outbox
         (id, template, to_email, to_name, subject, html, text, status, provider, attempts, max_attempts, next_attempt_at, dedupe_key, order_id, user_id, created_at, updated_at)
@@ -191,11 +191,11 @@ export const enqueueEmailInTransaction = (
       timestamp,
       timestamp,
     );
-  if (Number(result.changes) > 0) return { id, queued: true };
+  if (result.changes > 0) return { id, queued: true };
   if (input.dedupeKey) {
-    const row = db
+    const row = await db
       .prepare("SELECT id FROM email_outbox WHERE dedupe_key = ?")
-      .get(input.dedupeKey) as { id: string } | undefined;
+      .get<{ id: string }>(input.dedupeKey);
     if (row) return { id: row.id, queued: false };
   }
   return { id, queued: false };
@@ -235,46 +235,48 @@ export const processEmailOutbox = async (options?: {
         })();
 
   if (!resolvedTransport) {
-    const remaining = db
+    const remaining = await db
       .prepare("SELECT COUNT(*) AS n FROM email_outbox WHERE status = 'queued'")
-      .get() as { n: number };
+      .get<{ n: string }>();
     return {
       configured: false,
       processed: 0,
       sent: 0,
       failed: 0,
       deferred: 0,
-      remainingQueued: Number(remaining.n),
+      remainingQueued: Number(remaining?.n ?? 0),
       errors: [],
     };
   }
 
   const staleCutoff = new Date(now.getTime() - STALE_SENDING_MS).toISOString();
-  db.prepare(
-    `UPDATE email_outbox
-     SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
-         last_error = CASE WHEN attempts >= max_attempts THEN 'Delivery timed out.' ELSE last_error END,
-         next_attempt_at = ?,
-         updated_at = ?
-     WHERE status = 'sending' AND updated_at <= ?`,
-  ).run(nowIsoValue, nowIsoValue, staleCutoff);
+  await db
+    .prepare(
+      `UPDATE email_outbox
+       SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
+           last_error = CASE WHEN attempts >= max_attempts THEN 'Delivery timed out.' ELSE last_error END,
+           next_attempt_at = ?,
+           updated_at = ?
+       WHERE status = 'sending' AND updated_at <= ?`,
+    )
+    .run(nowIsoValue, nowIsoValue, staleCutoff);
 
-  const due = db
+  const due = await db
     .prepare(
       `SELECT id, to_email, subject, html, text, attempts, max_attempts
        FROM email_outbox
        WHERE status = 'queued' AND next_attempt_at <= ?
-       ORDER BY created_at ASC, rowid ASC LIMIT ?`,
+       ORDER BY created_at ASC, seq ASC LIMIT ?`,
     )
-    .all(nowIsoValue, limit) as Array<{
-    id: string;
-    to_email: string;
-    subject: string;
-    html: string;
-    text: string;
-    attempts: number;
-    max_attempts: number;
-  }>;
+    .all<{
+      id: string;
+      to_email: string;
+      subject: string;
+      html: string;
+      text: string;
+      attempts: number;
+      max_attempts: number;
+    }>(nowIsoValue, limit);
 
   let processed = 0;
   let sent = 0;
@@ -283,14 +285,14 @@ export const processEmailOutbox = async (options?: {
   const errors: EmailProcessResult["errors"] = [];
 
   for (const row of due) {
-    const claim = db
+    const claim = await db
       .prepare(
         `UPDATE email_outbox
          SET status = 'sending', attempts = attempts + 1, updated_at = ?
          WHERE id = ? AND status = 'queued'`,
       )
       .run(nowIsoValue, row.id);
-    if (Number(claim.changes) === 0) continue;
+    if (claim.changes === 0) continue;
     processed += 1;
     const attempts = Number(row.attempts) + 1;
     const maxAttempts = Number(row.max_attempts);
@@ -301,39 +303,45 @@ export const processEmailOutbox = async (options?: {
         html: row.html,
         text: row.text,
       });
-      db.prepare(
-        `UPDATE email_outbox
-         SET status = 'sent', provider_message_id = ?, last_error = NULL, sent_at = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(result.id.slice(0, 200), nowIsoValue, nowIsoValue, row.id);
+      await db
+        .prepare(
+          `UPDATE email_outbox
+           SET status = 'sent', provider_message_id = ?, last_error = NULL, sent_at = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(result.id.slice(0, 200), nowIsoValue, nowIsoValue, row.id);
       sent += 1;
     } catch (error) {
       const message = truncateError(error);
       errors.push({ id: row.id, toEmail: row.to_email, error: message });
       if (attempts >= maxAttempts) {
-        db.prepare(
-          `UPDATE email_outbox
-           SET status = 'failed', last_error = ?, updated_at = ?
-           WHERE id = ?`,
-        ).run(message, nowIsoValue, row.id);
+        await db
+          .prepare(
+            `UPDATE email_outbox
+             SET status = 'failed', last_error = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(message, nowIsoValue, row.id);
         failed += 1;
       } else {
         const nextAttempt = new Date(
           now.getTime() + backoffMinutes(attempts) * 60 * 1000,
         ).toISOString();
-        db.prepare(
-          `UPDATE email_outbox
-           SET status = 'queued', last_error = ?, next_attempt_at = ?, updated_at = ?
-           WHERE id = ?`,
-        ).run(message, nextAttempt, nowIsoValue, row.id);
+        await db
+          .prepare(
+            `UPDATE email_outbox
+             SET status = 'queued', last_error = ?, next_attempt_at = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(message, nextAttempt, nowIsoValue, row.id);
         deferred += 1;
       }
     }
   }
 
-  const remaining = db
+  const remaining = await db
     .prepare("SELECT COUNT(*) AS n FROM email_outbox WHERE status = 'queued'")
-    .get() as { n: number };
+    .get<{ n: string }>();
 
   return {
     configured: true,
@@ -341,7 +349,7 @@ export const processEmailOutbox = async (options?: {
     sent,
     failed,
     deferred,
-    remainingQueued: Number(remaining.n),
+    remainingQueued: Number(remaining?.n ?? 0),
     errors,
   };
 };
@@ -368,16 +376,16 @@ const mapOutbox = (row: Row): EmailOutboxRow => ({
   sentAt: row["sent_at"] ? String(row["sent_at"]) : null,
 });
 
-export const listEmailOutbox = (filter?: {
+export const listEmailOutbox = async (filter?: {
   status?: string | undefined;
   limit?: number | undefined;
-}): EmailOutboxRow[] => {
+}): Promise<EmailOutboxRow[]> => {
   const statuses: EmailOutboxStatus[] = ["queued", "sending", "sent", "failed"];
   const status = statuses.includes(filter?.status as EmailOutboxStatus)
     ? (filter?.status as EmailOutboxStatus)
     : undefined;
   const limit = Math.min(Math.max(filter?.limit ?? 200, 1), 500);
-  const rows = openDb()
+  const rows = await openDb()
     .prepare(
       `SELECT e.id, e.template, e.to_email, e.to_name, e.subject, e.status, e.provider,
               e.provider_message_id, e.attempts, e.max_attempts, e.last_error, e.next_attempt_at,
@@ -388,55 +396,58 @@ export const listEmailOutbox = (filter?: {
        ${status ? "WHERE e.status = ?" : ""}
        ORDER BY e.created_at DESC LIMIT ?`,
     )
-    .all(...(status ? [status, limit] : [limit])) as Row[];
+    .all<Row>(...(status ? [status, limit] : [limit]));
   return rows.map(mapOutbox);
 };
 
-export const getEmailStats = (): EmailStats => {
+export const getEmailStats = async (): Promise<EmailStats> => {
   const db = openDb();
   const counts: Record<EmailOutboxStatus, number> = { queued: 0, sending: 0, sent: 0, failed: 0 };
-  const rows = db
+  const rows = await db
     .prepare("SELECT status, COUNT(*) AS n FROM email_outbox GROUP BY status")
-    .all() as Array<{ status: string; n: number }>;
+    .all<{ status: string; n: string }>();
   for (const row of rows) {
     if (row.status in counts) counts[row.status as EmailOutboxStatus] = Number(row.n);
   }
-  const due = db
+  const due = await db
     .prepare(
       "SELECT COUNT(*) AS n FROM email_outbox WHERE status = 'queued' AND next_attempt_at <= ?",
     )
-    .get(new Date().toISOString()) as { n: number };
+    .get<{ n: string }>(new Date().toISOString());
   return {
     ...getEmailConfigStatus(),
     counts,
-    dueNow: Number(due.n),
+    dueNow: Number(due?.n ?? 0),
   };
 };
 
-export const resendEmailRow = (id: string): void => {
+export const resendEmailRow = async (id: string): Promise<void> => {
   const db = openDb();
-  const row = db.prepare("SELECT id, status FROM email_outbox WHERE id = ?").get(id) as
-    { id: string; status: string } | undefined;
+  const row = await db
+    .prepare("SELECT id, status FROM email_outbox WHERE id = ?")
+    .get<{ id: string; status: string }>(id);
   if (!row) throw new Error("Email not found.");
   if (row.status === "sending") {
     throw new Error("This email is currently being sent. Try again in a moment.");
   }
   const now = new Date().toISOString();
-  db.prepare(
-    `UPDATE email_outbox
-     SET status = 'queued', attempts = 0, last_error = NULL, next_attempt_at = ?, updated_at = ?
-     WHERE id = ?`,
-  ).run(now, now, id);
+  await db
+    .prepare(
+      `UPDATE email_outbox
+       SET status = 'queued', attempts = 0, last_error = NULL, next_attempt_at = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(now, now, id);
 };
 
-export const retryFailedEmailRows = (): number => {
+export const retryFailedEmailRows = async (): Promise<number> => {
   const now = new Date().toISOString();
-  const result = openDb()
+  const result = await openDb()
     .prepare(
       `UPDATE email_outbox
        SET status = 'queued', attempts = 0, last_error = NULL, next_attempt_at = ?, updated_at = ?
        WHERE status = 'failed'`,
     )
     .run(now, now);
-  return Number(result.changes);
+  return result.changes;
 };

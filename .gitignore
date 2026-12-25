@@ -16,9 +16,12 @@ dist-ssr
 .nitro
 *.local
 
-# Local order database (SQLite)
+# Local data and backups
 data/
 backups/
+
+# Netlify local project state / build output
+.netlify/
 
 # Local secrets (Stripe key, Focus6 credentials)
 .env

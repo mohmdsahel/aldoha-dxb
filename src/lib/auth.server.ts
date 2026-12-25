@@ -79,14 +79,14 @@ const isHttps = () => {
   return process.env["NODE_ENV"] === "production";
 };
 
-const writeAudit = (
+const writeAudit = async (
   actor: string,
   action: string,
   entity: string,
   entityId: string | null,
   details?: Record<string, unknown>,
 ) => {
-  getDb()
+  await getDb()
     .prepare(
       `INSERT INTO audit_logs (id, actor, action, entity, entity_id, details, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -106,48 +106,62 @@ export { writeAudit };
 
 const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
-let adminSeeded = false;
+let adminSeedPromise: Promise<void> | null = null;
 
-/** Creates the initial administrator from ADMIN_EMAIL / ADMIN_PASSWORD when configured. */
-export const ensureAdminSeed = () => {
-  if (adminSeeded) return;
+const seedAdmin = async (): Promise<void> => {
   const email = process.env["ADMIN_EMAIL"]?.trim().toLowerCase();
   const password = process.env["ADMIN_PASSWORD"];
-  if (!email || !password) {
-    adminSeeded = true;
-    return;
-  }
+  if (!email || !password) return;
   const db = getDb();
-  const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email) as
-    { id: string } | undefined;
+  const issues = passwordIssues(password);
+  const existing = await db
+    .prepare("SELECT id, password_hash FROM users WHERE email = ?")
+    .get<{ id: string; password_hash: string }>(email);
   if (existing) {
-    adminSeeded = true;
+    if (!issues[0] && !verifyPassword(password, existing.password_hash)) {
+      await db
+        .prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
+        .run(hashPassword(password), nowIso(), existing.id);
+      await writeAudit("system", "user.admin_password_synced", "user", existing.id);
+    }
     return;
   }
-  const issues = passwordIssues(password);
   if (issues[0]) {
     console.error(`ADMIN_PASSWORD does not meet policy; admin account not created: ${issues[0]}`);
-    adminSeeded = true;
     return;
   }
-  try {
-    const now = nowIso();
-    db.prepare(
+  const now = nowIso();
+  const result = await db
+    .prepare(
       `INSERT INTO users (id, email, password_hash, name, phone, role, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, '', 'admin', 'active', ?, ?)`,
-    ).run(randomUUID(), email, hashPassword(password), "Administrator", now, now);
-    writeAudit("system", "user.seeded_admin", "user", email);
-    adminSeeded = true;
-  } catch (error) {
-    console.error("Could not create bootstrap admin account; will retry on next request", error);
+       VALUES (?, ?, ?, ?, '', 'admin', 'active', ?, ?)
+       ON CONFLICT (email) DO NOTHING`,
+    )
+    .run(randomUUID(), email, hashPassword(password), "Administrator", now, now);
+  if (result.changes > 0) {
+    await writeAudit("system", "user.seeded_admin", "user", email);
   }
 };
 
-const createSession = (userId: string): void => {
+/**
+ * Creates the initial administrator from ADMIN_EMAIL / ADMIN_PASSWORD when
+ * configured, and reconciles the password whenever the env value changes.
+ */
+export const ensureAdminSeed = (): Promise<void> => {
+  if (!adminSeedPromise) {
+    adminSeedPromise = seedAdmin().catch((error) => {
+      adminSeedPromise = null;
+      console.error("Could not seed bootstrap admin account; will retry on next request", error);
+    });
+  }
+  return adminSeedPromise;
+};
+
+const createSession = async (userId: string): Promise<void> => {
   const token = randomBytes(32).toString("base64url");
   const now = new Date();
   const expires = new Date(now.getTime() + SESSION_DAYS * 24 * 60 * 60 * 1000);
-  getDb()
+  await getDb()
     .prepare(
       `INSERT INTO sessions (token_hash, user_id, created_at, expires_at, ip, user_agent)
        VALUES (?, ?, ?, ?, ?, ?)`,
@@ -169,98 +183,98 @@ const createSession = (userId: string): void => {
   });
 };
 
-export const registerUser = (input: {
+export const registerUser = async (input: {
   name: string;
   email: string;
   password: string;
   phone?: string | undefined;
-}): SessionUser => {
-  ensureAdminSeed();
+}): Promise<SessionUser> => {
+  await ensureAdminSeed();
   const issues = passwordIssues(input.password);
   if (issues[0]) throw new Error(issues[0]);
   const email = normalizeEmail(input.email);
   const db = getDb();
-  const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email);
+  const existing = await db.prepare("SELECT id FROM users WHERE email = ?").get(email);
   if (existing) throw new Error("An account with this email already exists.");
 
   const id = randomUUID();
   const now = nowIso();
   const name = input.name.trim();
-  transaction(getDb(), () => {
-    db.prepare(
-      `INSERT INTO users (id, email, password_hash, name, phone, role, status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'customer', 'active', ?, ?)`,
-    ).run(id, email, hashPassword(input.password), name, (input.phone ?? "").trim(), now, now);
-    issueEmailVerificationInTransaction(
+  await transaction(db, async () => {
+    await db
+      .prepare(
+        `INSERT INTO users (id, email, password_hash, name, phone, role, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'customer', 'active', ?, ?)`,
+      )
+      .run(id, email, hashPassword(input.password), name, (input.phone ?? "").trim(), now, now);
+    await issueEmailVerificationInTransaction(
       db,
       { id, email, name },
       { now: new Date(now), origin: resolveEmailOrigin() },
     );
   });
 
-  createSession(id);
-  writeAudit(`user:${id}`, "user.registered", "user", id);
-  const row = db.prepare("SELECT * FROM users WHERE id = ?").get(id) as UserRow;
+  await createSession(id);
+  await writeAudit(`user:${id}`, "user.registered", "user", id);
+  const row = (await db.prepare("SELECT * FROM users WHERE id = ?").get<UserRow>(id))!;
   return toSessionUser(row);
 };
 
-export const loginUser = (input: { email: string; password: string }): SessionUser => {
-  ensureAdminSeed();
+export const loginUser = async (input: { email: string; password: string }): Promise<SessionUser> => {
+  await ensureAdminSeed();
   const email = normalizeEmail(input.email);
   const db = getDb();
-  const row = db.prepare("SELECT * FROM users WHERE email = ?").get(email) as UserRow | undefined;
+  const row = await db.prepare("SELECT * FROM users WHERE email = ?").get<UserRow>(email);
   if (!row || !verifyPassword(input.password, row.password_hash)) {
     throw new Error("Invalid email or password.");
   }
   if (row.status === "suspended") throw new Error("This account has been suspended.");
-  db.prepare("UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?").run(
-    nowIso(),
-    nowIso(),
-    row.id,
-  );
-  createSession(row.id);
-  writeAudit(`user:${row.id}`, "user.login", "user", row.id);
+  await db
+    .prepare("UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?")
+    .run(nowIso(), nowIso(), row.id);
+  await createSession(row.id);
+  await writeAudit(`user:${row.id}`, "user.login", "user", row.id);
   return toSessionUser(row);
 };
 
-export const logoutUser = (): { ok: true } => {
+export const logoutUser = async (): Promise<{ ok: true }> => {
   const token = getCookie(SESSION_COOKIE);
   if (token) {
-    getDb().prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
+    await getDb().prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
   }
   deleteCookie(SESSION_COOKIE, { path: "/" });
   return { ok: true };
 };
 
-export const getSessionUser = (): SessionUser | null => {
-  ensureAdminSeed();
+export const getSessionUser = async (): Promise<SessionUser | null> => {
+  await ensureAdminSeed();
   const token = getCookie(SESSION_COOKIE);
   if (!token) return null;
   const db = getDb();
-  const row = db
+  const row = await db
     .prepare(
       `SELECT u.*, s.expires_at FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`,
     )
-    .get(hashToken(token)) as (UserRow & { expires_at: string }) | undefined;
+    .get<UserRow & { expires_at: string }>(hashToken(token));
   if (!row) return null;
   if (new Date(row.expires_at).getTime() <= Date.now()) {
-    db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
+    await db.prepare("DELETE FROM sessions WHERE token_hash = ?").run(hashToken(token));
     return null;
   }
   if (row.status === "suspended") return null;
   return toSessionUser(row);
 };
 
-export const requireUser = (): SessionUser => {
-  const user = getSessionUser();
+export const requireUser = async (): Promise<SessionUser> => {
+  const user = await getSessionUser();
   if (!user) throw new Error("Please sign in to continue.");
   return user;
 };
 
-export const requirePermission = (permission: Permission): SessionUser => {
-  const user = requireUser();
+export const requirePermission = async (permission: Permission): Promise<SessionUser> => {
+  const user = await requireUser();
   if (!can(user.role, permission)) throw new Error("You do not have permission to do that.");
   return user;
 };
