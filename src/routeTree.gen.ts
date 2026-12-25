@@ -18,20 +18,34 @@ import { Route as CartRouteImport } from './routes/cart'
 import { Route as CheckoutRouteImport } from './routes/checkout'
 import { Route as ContactRouteImport } from './routes/contact'
 import { Route as FavouritesRouteImport } from './routes/favourites'
+import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ProductsRouteImport } from './routes/products'
 import { Route as RegisterRouteImport } from './routes/register'
+import { Route as ResetPasswordRouteImport } from './routes/reset-password'
 import { Route as TradeRouteImport } from './routes/trade'
+import { Route as VerifyEmailRouteImport } from './routes/verify-email'
 import { Route as AdminIndexRouteImport } from './routes/admin.index'
+import { Route as AdminCatalogueRouteImport } from './routes/admin.catalogue'
+import { Route as AdminEmailsRouteImport } from './routes/admin.emails'
 import { Route as AdminInventoryRouteImport } from './routes/admin.inventory'
+import { Route as AdminInvoicesRouteImport } from './routes/admin.invoices'
 import { Route as AdminOffersRouteImport } from './routes/admin.offers'
 import { Route as AdminOrdersRouteImport } from './routes/admin.orders'
 import { Route as AdminPaymentsRouteImport } from './routes/admin.payments'
 import { Route as AdminReportsRouteImport } from './routes/admin.reports'
 import { Route as AdminReturnsRouteImport } from './routes/admin.returns'
 import { Route as AdminSettingsRouteImport } from './routes/admin.settings'
+import { Route as AdminShipmentsRouteImport } from './routes/admin.shipments'
+import { Route as AdminShippingRouteImport } from './routes/admin.shipping'
 import { Route as AdminUsersRouteImport } from './routes/admin.users'
+import { Route as DocumentsDocumentIdRouteImport } from './routes/documents.$documentId'
+import { Route as AdminDocumentsDocumentIdRouteImport } from './routes/admin.documents.$documentId'
+import { Route as AdminPackingSlipsOrderIdRouteImport } from './routes/admin.packing-slips.$orderId'
+import { Route as ApiAdminMediaRouteImport } from './routes/api/admin/media'
 import { Route as ApiWebhooksStripeRouteImport } from './routes/api/webhooks/stripe'
+import { Route as UploadsCatalogueFilenameRouteImport } from './routes/uploads.catalogue.$filename'
+import { Route as ApiAdminCatalogueImportRouteImport } from './routes/api/admin/catalogue/import'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -78,6 +92,11 @@ const FavouritesRoute = FavouritesRouteImport.update({
   path: '/favourites',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
+  id: '/forgot-password',
+  path: '/forgot-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
@@ -93,9 +112,19 @@ const RegisterRoute = RegisterRouteImport.update({
   path: '/register',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ResetPasswordRoute = ResetPasswordRouteImport.update({
+  id: '/reset-password',
+  path: '/reset-password',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const TradeRoute = TradeRouteImport.update({
   id: '/trade',
   path: '/trade',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const VerifyEmailRoute = VerifyEmailRouteImport.update({
+  id: '/verify-email',
+  path: '/verify-email',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminIndexRoute = AdminIndexRouteImport.update({
@@ -103,9 +132,24 @@ const AdminIndexRoute = AdminIndexRouteImport.update({
   path: '/',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminCatalogueRoute = AdminCatalogueRouteImport.update({
+  id: '/catalogue',
+  path: '/catalogue',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminEmailsRoute = AdminEmailsRouteImport.update({
+  id: '/emails',
+  path: '/emails',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminInventoryRoute = AdminInventoryRouteImport.update({
   id: '/inventory',
   path: '/inventory',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminInvoicesRoute = AdminInvoicesRouteImport.update({
+  id: '/invoices',
+  path: '/invoices',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminOffersRoute = AdminOffersRouteImport.update({
@@ -138,14 +182,57 @@ const AdminSettingsRoute = AdminSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AdminRoute,
 } as any)
+const AdminShipmentsRoute = AdminShipmentsRouteImport.update({
+  id: '/shipments',
+  path: '/shipments',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminShippingRoute = AdminShippingRouteImport.update({
+  id: '/shipping',
+  path: '/shipping',
+  getParentRoute: () => AdminRoute,
+} as any)
 const AdminUsersRoute = AdminUsersRouteImport.update({
   id: '/users',
   path: '/users',
   getParentRoute: () => AdminRoute,
 } as any)
+const DocumentsDocumentIdRoute = DocumentsDocumentIdRouteImport.update({
+  id: '/documents/$documentId',
+  path: '/documents/$documentId',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminDocumentsDocumentIdRoute =
+  AdminDocumentsDocumentIdRouteImport.update({
+    id: '/documents/$documentId',
+    path: '/documents/$documentId',
+    getParentRoute: () => AdminRoute,
+  } as any)
+const AdminPackingSlipsOrderIdRoute =
+  AdminPackingSlipsOrderIdRouteImport.update({
+    id: '/packing-slips/$orderId',
+    path: '/packing-slips/$orderId',
+    getParentRoute: () => AdminRoute,
+  } as any)
+const ApiAdminMediaRoute = ApiAdminMediaRouteImport.update({
+  id: '/api/admin/media',
+  path: '/api/admin/media',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiWebhooksStripeRoute = ApiWebhooksStripeRouteImport.update({
   id: '/api/webhooks/stripe',
   path: '/api/webhooks/stripe',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const UploadsCatalogueFilenameRoute =
+  UploadsCatalogueFilenameRouteImport.update({
+    id: '/uploads/catalogue/$filename',
+    path: '/uploads/catalogue/$filename',
+    getParentRoute: () => rootRouteImport,
+  } as any)
+const ApiAdminCatalogueImportRoute = ApiAdminCatalogueImportRouteImport.update({
+  id: '/api/admin/catalogue/import',
+  path: '/api/admin/catalogue/import',
   getParentRoute: () => rootRouteImport,
 } as any)
 
@@ -159,20 +246,34 @@ export interface FileRoutesByFullPath {
   '/checkout': typeof CheckoutRoute
   '/contact': typeof ContactRoute
   '/favourites': typeof FavouritesRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/products': typeof ProductsRoute
   '/register': typeof RegisterRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/trade': typeof TradeRoute
+  '/verify-email': typeof VerifyEmailRoute
+  '/admin/catalogue': typeof AdminCatalogueRoute
+  '/admin/emails': typeof AdminEmailsRoute
   '/admin/inventory': typeof AdminInventoryRoute
+  '/admin/invoices': typeof AdminInvoicesRoute
   '/admin/offers': typeof AdminOffersRoute
   '/admin/orders': typeof AdminOrdersRoute
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/returns': typeof AdminReturnsRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/shipments': typeof AdminShipmentsRoute
+  '/admin/shipping': typeof AdminShippingRoute
   '/admin/users': typeof AdminUsersRoute
+  '/documents/$documentId': typeof DocumentsDocumentIdRoute
   '/admin/': typeof AdminIndexRoute
+  '/admin/documents/$documentId': typeof AdminDocumentsDocumentIdRoute
+  '/admin/packing-slips/$orderId': typeof AdminPackingSlipsOrderIdRoute
+  '/api/admin/media': typeof ApiAdminMediaRoute
   '/api/webhooks/stripe': typeof ApiWebhooksStripeRoute
+  '/uploads/catalogue/$filename': typeof UploadsCatalogueFilenameRoute
+  '/api/admin/catalogue/import': typeof ApiAdminCatalogueImportRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -183,20 +284,34 @@ export interface FileRoutesByTo {
   '/checkout': typeof CheckoutRoute
   '/contact': typeof ContactRoute
   '/favourites': typeof FavouritesRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/products': typeof ProductsRoute
   '/register': typeof RegisterRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/trade': typeof TradeRoute
+  '/verify-email': typeof VerifyEmailRoute
+  '/admin/catalogue': typeof AdminCatalogueRoute
+  '/admin/emails': typeof AdminEmailsRoute
   '/admin/inventory': typeof AdminInventoryRoute
+  '/admin/invoices': typeof AdminInvoicesRoute
   '/admin/offers': typeof AdminOffersRoute
   '/admin/orders': typeof AdminOrdersRoute
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/returns': typeof AdminReturnsRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/shipments': typeof AdminShipmentsRoute
+  '/admin/shipping': typeof AdminShippingRoute
   '/admin/users': typeof AdminUsersRoute
+  '/documents/$documentId': typeof DocumentsDocumentIdRoute
   '/admin': typeof AdminIndexRoute
+  '/admin/documents/$documentId': typeof AdminDocumentsDocumentIdRoute
+  '/admin/packing-slips/$orderId': typeof AdminPackingSlipsOrderIdRoute
+  '/api/admin/media': typeof ApiAdminMediaRoute
   '/api/webhooks/stripe': typeof ApiWebhooksStripeRoute
+  '/uploads/catalogue/$filename': typeof UploadsCatalogueFilenameRoute
+  '/api/admin/catalogue/import': typeof ApiAdminCatalogueImportRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -209,20 +324,34 @@ export interface FileRoutesById {
   '/checkout': typeof CheckoutRoute
   '/contact': typeof ContactRoute
   '/favourites': typeof FavouritesRoute
+  '/forgot-password': typeof ForgotPasswordRoute
   '/login': typeof LoginRoute
   '/products': typeof ProductsRoute
   '/register': typeof RegisterRoute
+  '/reset-password': typeof ResetPasswordRoute
   '/trade': typeof TradeRoute
+  '/verify-email': typeof VerifyEmailRoute
+  '/admin/catalogue': typeof AdminCatalogueRoute
+  '/admin/emails': typeof AdminEmailsRoute
   '/admin/inventory': typeof AdminInventoryRoute
+  '/admin/invoices': typeof AdminInvoicesRoute
   '/admin/offers': typeof AdminOffersRoute
   '/admin/orders': typeof AdminOrdersRoute
   '/admin/payments': typeof AdminPaymentsRoute
   '/admin/reports': typeof AdminReportsRoute
   '/admin/returns': typeof AdminReturnsRoute
   '/admin/settings': typeof AdminSettingsRoute
+  '/admin/shipments': typeof AdminShipmentsRoute
+  '/admin/shipping': typeof AdminShippingRoute
   '/admin/users': typeof AdminUsersRoute
+  '/documents/$documentId': typeof DocumentsDocumentIdRoute
   '/admin/': typeof AdminIndexRoute
+  '/admin/documents/$documentId': typeof AdminDocumentsDocumentIdRoute
+  '/admin/packing-slips/$orderId': typeof AdminPackingSlipsOrderIdRoute
+  '/api/admin/media': typeof ApiAdminMediaRoute
   '/api/webhooks/stripe': typeof ApiWebhooksStripeRoute
+  '/uploads/catalogue/$filename': typeof UploadsCatalogueFilenameRoute
+  '/api/admin/catalogue/import': typeof ApiAdminCatalogueImportRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -236,20 +365,34 @@ export interface FileRouteTypes {
     | '/checkout'
     | '/contact'
     | '/favourites'
+    | '/forgot-password'
     | '/login'
     | '/products'
     | '/register'
+    | '/reset-password'
     | '/trade'
+    | '/verify-email'
+    | '/admin/catalogue'
+    | '/admin/emails'
     | '/admin/inventory'
+    | '/admin/invoices'
     | '/admin/offers'
     | '/admin/orders'
     | '/admin/payments'
     | '/admin/reports'
     | '/admin/returns'
     | '/admin/settings'
+    | '/admin/shipments'
+    | '/admin/shipping'
     | '/admin/users'
+    | '/documents/$documentId'
     | '/admin/'
+    | '/admin/documents/$documentId'
+    | '/admin/packing-slips/$orderId'
+    | '/api/admin/media'
     | '/api/webhooks/stripe'
+    | '/uploads/catalogue/$filename'
+    | '/api/admin/catalogue/import'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -260,20 +403,34 @@ export interface FileRouteTypes {
     | '/checkout'
     | '/contact'
     | '/favourites'
+    | '/forgot-password'
     | '/login'
     | '/products'
     | '/register'
+    | '/reset-password'
     | '/trade'
+    | '/verify-email'
+    | '/admin/catalogue'
+    | '/admin/emails'
     | '/admin/inventory'
+    | '/admin/invoices'
     | '/admin/offers'
     | '/admin/orders'
     | '/admin/payments'
     | '/admin/reports'
     | '/admin/returns'
     | '/admin/settings'
+    | '/admin/shipments'
+    | '/admin/shipping'
     | '/admin/users'
+    | '/documents/$documentId'
     | '/admin'
+    | '/admin/documents/$documentId'
+    | '/admin/packing-slips/$orderId'
+    | '/api/admin/media'
     | '/api/webhooks/stripe'
+    | '/uploads/catalogue/$filename'
+    | '/api/admin/catalogue/import'
   id:
     | '__root__'
     | '/'
@@ -285,20 +442,34 @@ export interface FileRouteTypes {
     | '/checkout'
     | '/contact'
     | '/favourites'
+    | '/forgot-password'
     | '/login'
     | '/products'
     | '/register'
+    | '/reset-password'
     | '/trade'
+    | '/verify-email'
+    | '/admin/catalogue'
+    | '/admin/emails'
     | '/admin/inventory'
+    | '/admin/invoices'
     | '/admin/offers'
     | '/admin/orders'
     | '/admin/payments'
     | '/admin/reports'
     | '/admin/returns'
     | '/admin/settings'
+    | '/admin/shipments'
+    | '/admin/shipping'
     | '/admin/users'
+    | '/documents/$documentId'
     | '/admin/'
+    | '/admin/documents/$documentId'
+    | '/admin/packing-slips/$orderId'
+    | '/api/admin/media'
     | '/api/webhooks/stripe'
+    | '/uploads/catalogue/$filename'
+    | '/api/admin/catalogue/import'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -311,11 +482,18 @@ export interface RootRouteChildren {
   CheckoutRoute: typeof CheckoutRoute
   ContactRoute: typeof ContactRoute
   FavouritesRoute: typeof FavouritesRoute
+  ForgotPasswordRoute: typeof ForgotPasswordRoute
   LoginRoute: typeof LoginRoute
   ProductsRoute: typeof ProductsRoute
   RegisterRoute: typeof RegisterRoute
+  ResetPasswordRoute: typeof ResetPasswordRoute
   TradeRoute: typeof TradeRoute
+  VerifyEmailRoute: typeof VerifyEmailRoute
+  DocumentsDocumentIdRoute: typeof DocumentsDocumentIdRoute
+  ApiAdminMediaRoute: typeof ApiAdminMediaRoute
   ApiWebhooksStripeRoute: typeof ApiWebhooksStripeRoute
+  UploadsCatalogueFilenameRoute: typeof UploadsCatalogueFilenameRoute
+  ApiAdminCatalogueImportRoute: typeof ApiAdminCatalogueImportRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -383,6 +561,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof FavouritesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/forgot-password': {
+      id: '/forgot-password'
+      path: '/forgot-password'
+      fullPath: '/forgot-password'
+      preLoaderRoute: typeof ForgotPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
@@ -404,11 +589,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof RegisterRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/reset-password': {
+      id: '/reset-password'
+      path: '/reset-password'
+      fullPath: '/reset-password'
+      preLoaderRoute: typeof ResetPasswordRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/trade': {
       id: '/trade'
       path: '/trade'
       fullPath: '/trade'
       preLoaderRoute: typeof TradeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/verify-email': {
+      id: '/verify-email'
+      path: '/verify-email'
+      fullPath: '/verify-email'
+      preLoaderRoute: typeof VerifyEmailRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/admin/': {
@@ -418,11 +617,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminIndexRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/catalogue': {
+      id: '/admin/catalogue'
+      path: '/catalogue'
+      fullPath: '/admin/catalogue'
+      preLoaderRoute: typeof AdminCatalogueRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/emails': {
+      id: '/admin/emails'
+      path: '/emails'
+      fullPath: '/admin/emails'
+      preLoaderRoute: typeof AdminEmailsRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/inventory': {
       id: '/admin/inventory'
       path: '/inventory'
       fullPath: '/admin/inventory'
       preLoaderRoute: typeof AdminInventoryRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/invoices': {
+      id: '/admin/invoices'
+      path: '/invoices'
+      fullPath: '/admin/invoices'
+      preLoaderRoute: typeof AdminInvoicesRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/offers': {
@@ -467,12 +687,54 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminSettingsRouteImport
       parentRoute: typeof AdminRoute
     }
+    '/admin/shipments': {
+      id: '/admin/shipments'
+      path: '/shipments'
+      fullPath: '/admin/shipments'
+      preLoaderRoute: typeof AdminShipmentsRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/shipping': {
+      id: '/admin/shipping'
+      path: '/shipping'
+      fullPath: '/admin/shipping'
+      preLoaderRoute: typeof AdminShippingRouteImport
+      parentRoute: typeof AdminRoute
+    }
     '/admin/users': {
       id: '/admin/users'
       path: '/users'
       fullPath: '/admin/users'
       preLoaderRoute: typeof AdminUsersRouteImport
       parentRoute: typeof AdminRoute
+    }
+    '/documents/$documentId': {
+      id: '/documents/$documentId'
+      path: '/documents/$documentId'
+      fullPath: '/documents/$documentId'
+      preLoaderRoute: typeof DocumentsDocumentIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin/documents/$documentId': {
+      id: '/admin/documents/$documentId'
+      path: '/documents/$documentId'
+      fullPath: '/admin/documents/$documentId'
+      preLoaderRoute: typeof AdminDocumentsDocumentIdRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/packing-slips/$orderId': {
+      id: '/admin/packing-slips/$orderId'
+      path: '/packing-slips/$orderId'
+      fullPath: '/admin/packing-slips/$orderId'
+      preLoaderRoute: typeof AdminPackingSlipsOrderIdRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/api/admin/media': {
+      id: '/api/admin/media'
+      path: '/api/admin/media'
+      fullPath: '/api/admin/media'
+      preLoaderRoute: typeof ApiAdminMediaRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/api/webhooks/stripe': {
       id: '/api/webhooks/stripe'
@@ -481,31 +743,59 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiWebhooksStripeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/uploads/catalogue/$filename': {
+      id: '/uploads/catalogue/$filename'
+      path: '/uploads/catalogue/$filename'
+      fullPath: '/uploads/catalogue/$filename'
+      preLoaderRoute: typeof UploadsCatalogueFilenameRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/admin/catalogue/import': {
+      id: '/api/admin/catalogue/import'
+      path: '/api/admin/catalogue/import'
+      fullPath: '/api/admin/catalogue/import'
+      preLoaderRoute: typeof ApiAdminCatalogueImportRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 interface AdminRouteChildren {
+  AdminCatalogueRoute: typeof AdminCatalogueRoute
+  AdminEmailsRoute: typeof AdminEmailsRoute
   AdminInventoryRoute: typeof AdminInventoryRoute
+  AdminInvoicesRoute: typeof AdminInvoicesRoute
   AdminOffersRoute: typeof AdminOffersRoute
   AdminOrdersRoute: typeof AdminOrdersRoute
   AdminPaymentsRoute: typeof AdminPaymentsRoute
   AdminReportsRoute: typeof AdminReportsRoute
   AdminReturnsRoute: typeof AdminReturnsRoute
   AdminSettingsRoute: typeof AdminSettingsRoute
+  AdminShipmentsRoute: typeof AdminShipmentsRoute
+  AdminShippingRoute: typeof AdminShippingRoute
   AdminUsersRoute: typeof AdminUsersRoute
   AdminIndexRoute: typeof AdminIndexRoute
+  AdminDocumentsDocumentIdRoute: typeof AdminDocumentsDocumentIdRoute
+  AdminPackingSlipsOrderIdRoute: typeof AdminPackingSlipsOrderIdRoute
 }
 
 const AdminRouteChildren: AdminRouteChildren = {
+  AdminCatalogueRoute: AdminCatalogueRoute,
+  AdminEmailsRoute: AdminEmailsRoute,
   AdminInventoryRoute: AdminInventoryRoute,
+  AdminInvoicesRoute: AdminInvoicesRoute,
   AdminOffersRoute: AdminOffersRoute,
   AdminOrdersRoute: AdminOrdersRoute,
   AdminPaymentsRoute: AdminPaymentsRoute,
   AdminReportsRoute: AdminReportsRoute,
   AdminReturnsRoute: AdminReturnsRoute,
   AdminSettingsRoute: AdminSettingsRoute,
+  AdminShipmentsRoute: AdminShipmentsRoute,
+  AdminShippingRoute: AdminShippingRoute,
   AdminUsersRoute: AdminUsersRoute,
   AdminIndexRoute: AdminIndexRoute,
+  AdminDocumentsDocumentIdRoute: AdminDocumentsDocumentIdRoute,
+  AdminPackingSlipsOrderIdRoute: AdminPackingSlipsOrderIdRoute,
 }
 
 const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
@@ -520,11 +810,18 @@ const rootRouteChildren: RootRouteChildren = {
   CheckoutRoute: CheckoutRoute,
   ContactRoute: ContactRoute,
   FavouritesRoute: FavouritesRoute,
+  ForgotPasswordRoute: ForgotPasswordRoute,
   LoginRoute: LoginRoute,
   ProductsRoute: ProductsRoute,
   RegisterRoute: RegisterRoute,
+  ResetPasswordRoute: ResetPasswordRoute,
   TradeRoute: TradeRoute,
+  VerifyEmailRoute: VerifyEmailRoute,
+  DocumentsDocumentIdRoute: DocumentsDocumentIdRoute,
+  ApiAdminMediaRoute: ApiAdminMediaRoute,
   ApiWebhooksStripeRoute: ApiWebhooksStripeRoute,
+  UploadsCatalogueFilenameRoute: UploadsCatalogueFilenameRoute,
+  ApiAdminCatalogueImportRoute: ApiAdminCatalogueImportRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

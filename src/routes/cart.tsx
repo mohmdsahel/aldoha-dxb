@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRight, Minus, Plus, ShoppingCart, Trash2 } from "lucide-react";
 import { PageHeader, SiteLayout } from "@/components/site/SiteLayout";
 import { useCart } from "@/lib/cart";
-import { formatPrice } from "@/lib/shop-data";
+import { formatPrice } from "@/lib/catalog-meta";
 import { pageBanners } from "@/lib/site-data";
 
 export const Route = createFileRoute("/cart")({

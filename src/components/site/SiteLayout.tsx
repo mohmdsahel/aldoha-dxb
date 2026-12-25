@@ -90,7 +90,7 @@ export function SiteLayout({ children }: { children: ReactNode }) {
   const staff = user !== null && isStaffRole(user.role);
   return (
     <div className="min-h-screen bg-background text-foreground">
-      <div className="bg-navy text-navy-foreground">
+      <div className="bg-navy text-navy-foreground print:hidden">
         <div className="container-site flex items-center justify-between py-2 text-[0.65rem] font-semibold uppercase tracking-[0.15em]">
           <span className="hidden opacity-70 sm:block">
             UAE's 4x4 accessories & styling network
@@ -107,7 +107,7 @@ export function SiteLayout({ children }: { children: ReactNode }) {
         </div>
       </div>
 
-      <header className="sticky top-0 z-40 border-b border-border bg-background/70 backdrop-blur">
+      <header className="sticky top-0 z-40 border-b border-border bg-background/70 backdrop-blur print:hidden">
         <div className="container-site flex items-center justify-between py-2">
           <Link to="/" aria-label="Al Doha General Trading home" onClick={() => setOpen(false)}>
             <Logo />
@@ -213,7 +213,7 @@ export function SiteLayout({ children }: { children: ReactNode }) {
 
       <ScrollAnimations>{children}</ScrollAnimations>
 
-      <footer className=" bg-secondary-foreground text-navy-foreground">
+      <footer className=" bg-secondary-foreground text-navy-foreground print:hidden">
         <div className="container-site grid gap-10 py-14 md:grid-cols-3">
           <div>
             <Logofill />
@@ -268,7 +268,7 @@ export function SiteLayout({ children }: { children: ReactNode }) {
       <motion.div
         initial={false}
         animate={{ y: 0 }}
-        className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 sm:flex-row"
+        className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 sm:flex-row print:hidden"
       >
         <motion.div {...(reduced ? {} : { whileHover: { y: -4 }, whileTap: { scale: 0.97 } })}>
           <Button asChild className="h-auto rounded-none p-0">

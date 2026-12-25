@@ -52,8 +52,6 @@ export type PromotionInput = {
   subtotal: number;
   promotions: Promotion[];
   promoCode?: string | null;
-  pointsBalance?: number;
-  redeemPoints?: boolean;
   now?: Date;
 };
 
@@ -65,10 +63,9 @@ export type AppliedPromotion = {
 };
 
 export type PromotionResult = {
-  /** Total discount in minor units (promotions + redeemed loyalty points). */
+  /** Total discount in minor units. */
   discount: number;
   applied: AppliedPromotion[];
-  pointsRedeemed: number;
   /** Set when the supplied code does not exist or is not eligible. */
   rejectedCode: string | null;
   /** Human-readable reason when the code was rejected. */
@@ -250,24 +247,10 @@ export const evaluatePromotions = (input: PromotionInput): PromotionResult => {
     }
   }
 
-  let pointsRedeemed = 0;
-  if (input.redeemPoints && (input.pointsBalance ?? 0) > 0 && remaining > 0) {
-    pointsRedeemed = Math.min(input.pointsBalance ?? 0, remaining);
-    remaining -= pointsRedeemed;
-  }
-
   return {
-    discount: appliedTotal + pointsRedeemed,
+    discount: appliedTotal,
     applied,
-    pointsRedeemed,
     rejectedCode,
     rejectionReason,
   };
 };
-
-/** 1 loyalty point per AED paid (minor units are fils; 100 fils = AED 1). */
-export const loyaltyPointsEarned = (amountPaid: number): number =>
-  Math.max(0, Math.floor(amountPaid / 100));
-
-/** 1 point = 1 fils (100 points = AED 1). */
-export const pointsToMinorUnits = (points: number): number => Math.max(0, Math.floor(points));

@@ -7,7 +7,7 @@ import hero from "@/assets/hero.jpg";
 import trade from "@/assets/trade.jpg";
 import { Aurora } from "@/components/react-bits/Aurora";
 import { SplitText } from "@/components/react-bits/SplitText";
-import { featuredProducts, formatPrice } from "@/lib/shop-data";
+import { formatPrice, type Product } from "@/lib/catalog-meta";
 
 const AUTOPLAY_MS = 6500;
 
@@ -22,9 +22,7 @@ type Slide = {
   meta?: Array<{ icon: typeof Truck; text: string }>;
 };
 
-const featured = featuredProducts.slice(0, 3);
-
-const slides: Slide[] = [
+const buildSlides = (featured: Product[]): Slide[] => [
   {
     id: "brand",
     eyebrow: "4x4 accessories · automotive styling · Dubai, UAE since 1994",
@@ -72,7 +70,7 @@ const slides: Slide[] = [
         <span className="block text-primary">checkout.</span>
       </>
     ),
-    body: "Enter a discount code or let automatic offers, bundles and loyalty rewards reduce your basket — applied securely on the server.",
+    body: "Enter a discount code or let automatic offers and bundles reduce your basket at checkout.",
     image: trade,
     imageAlt: "Al Doha trade counter in Deira, Dubai",
     actions: [
@@ -82,10 +80,10 @@ const slides: Slide[] = [
   },
 ];
 
-function FeaturedPanel() {
+function FeaturedPanel({ products }: { products: Product[] }) {
   return (
     <div className="mt-8 grid gap-px border border-navy-foreground/20 bg-navy-foreground/20 sm:grid-cols-3">
-      {featured.map((product) => (
+      {products.map((product) => (
         <Link
           key={product.id}
           to="/products"
@@ -116,7 +114,9 @@ function FeaturedPanel() {
   );
 }
 
-export function HeroCarousel() {
+export function HeroCarousel({ products }: { products: Product[] }) {
+  const featured = products.slice(0, 3);
+  const slides = buildSlides(featured);
   const reduced = useReducedMotion();
   const [emblaRef, emblaApi] = useEmblaCarousel({ loop: true, duration: 35 });
   const [selected, setSelected] = useState(0);
@@ -222,7 +222,9 @@ export function HeroCarousel() {
                   </ul>
                 )}
 
-                {slide.id === "featured" && <FeaturedPanel />}
+                {slide.id === "featured" && featured.length > 0 && (
+                  <FeaturedPanel products={featured} />
+                )}
               </div>
             </div>
           ))}
@@ -240,7 +242,9 @@ export function HeroCarousel() {
               aria-label={`Go to slide ${index + 1}: ${slide.eyebrow}`}
               onClick={() => emblaApi?.scrollTo(index)}
               className={`h-1.5 transition-all ${
-                index === selected ? "w-10 bg-primary" : "w-5 bg-navy-foreground/30 hover:bg-navy-foreground/60"
+                index === selected
+                  ? "w-10 bg-primary"
+                  : "w-5 bg-navy-foreground/30 hover:bg-navy-foreground/60"
               }`}
             />
           ))}

@@ -34,10 +34,6 @@ export const stripeSecretKey = () => process.env["STRIPE_SECRET_KEY"]?.trim() ||
 export const stripeWebhookSecret = () => process.env["STRIPE_WEBHOOK_SECRET"]?.trim() || null;
 export const isStripeConfigured = () => stripeSecretKey() !== null;
 
-/** Simulated payments are opt-in for local development only, never when Stripe is configured. */
-export const isDemoPaymentsEnabled = () =>
-  !isStripeConfigured() && process.env["PAYMENTS_DEMO"] === "true";
-
 const STRIPE_API = "https://api.stripe.com/v1";
 
 const stripeRequest = async <T>(
@@ -80,9 +76,13 @@ export const createStripeCheckoutSession = async (input: {
   origin: string;
   idempotencyKey: string;
   couponId?: string | undefined;
+  expiresAt?: Date | undefined;
 }): Promise<StripeSession> => {
   const params = new URLSearchParams();
   params.set("mode", "payment");
+  if (input.expiresAt) {
+    params.set("expires_at", String(Math.floor(input.expiresAt.getTime() / 1000)));
+  }
   params.set("success_url", `${input.origin}/checkout?status=success&session_id={CHECKOUT_SESSION_ID}`);
   params.set("cancel_url", `${input.origin}/cart`);
   if (input.customerId) {
@@ -201,6 +201,12 @@ export const detachStripePaymentMethod = (id: string): Promise<{ id: string }> =
 export const retrieveStripeSession = (sessionId: string): Promise<StripeSession> =>
   stripeRequest<StripeSession>(`/checkout/sessions/${encodeURIComponent(sessionId)}`, {
     method: "GET",
+  });
+
+export const expireStripeCheckoutSession = (sessionId: string): Promise<StripeSession> =>
+  stripeRequest<StripeSession>(`/checkout/sessions/${encodeURIComponent(sessionId)}/expire`, {
+    method: "POST",
+    body: new URLSearchParams(),
   });
 
 export type StripeRefund = {

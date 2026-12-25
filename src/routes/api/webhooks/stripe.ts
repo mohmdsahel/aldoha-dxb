@@ -72,8 +72,7 @@ const handleSessionPaid = async (session: StripeSessionObject) => {
     orderId: order.id,
     provider: "stripe",
     providerRef: session.id,
-    paymentIntentId:
-      typeof session.payment_intent === "string" ? session.payment_intent : null,
+    paymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : null,
     ...(typeof session.amount_total === "number" ? { amount: session.amount_total } : {}),
     ...(typeof session.currency === "string" ? { currency: session.currency } : {}),
   });
@@ -124,10 +123,7 @@ const handleSetupCompleted = async (session: StripeSessionObject) => {
   );
 };
 
-const handleSessionStatus = async (
-  session: StripeSessionObject,
-  status: "failed" | "expired",
-) => {
+const handleSessionStatus = async (session: StripeSessionObject, status: "failed" | "expired") => {
   const orders = await import("@/lib/orders.server");
   if (!session.id) return;
   const order = orders.getOrderByPaymentRef(session.id);
@@ -213,6 +209,13 @@ export const Route = createFileRoute("/api/webhooks/stripe")({
           console.error(`Failed to process Stripe webhook ${event.type}`, error);
           // Non-2xx makes Stripe retry the delivery later.
           return Response.json({ error: "Processing failed" }, { status: 500 });
+        }
+
+        try {
+          const email = await import("@/lib/email.server");
+          await email.processEmailOutbox({ limit: 10 });
+        } catch (error) {
+          console.error("Email outbox processing failed after Stripe webhook", error);
         }
 
         return Response.json({ received: true });

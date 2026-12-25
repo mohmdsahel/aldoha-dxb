@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600" role="img" aria-labelledby="title">
+  <title>Electronics and driver assistance</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#071a33"/>
+      <stop offset="1" stop-color="#102a4c"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity=".05"/>
+    </pattern>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <rect width="800" height="600" fill="url(#grid)"/>
+  <circle cx="150" cy="120" r="230" fill="#fb923c" opacity=".12"/>
+  <circle cx="660" cy="520" r="170" fill="#fb923c" opacity=".07"/>
+  <g fill="none" stroke="#f8fafc" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="250" y="145" width="300" height="190" rx="34"/>
+    <path d="M310 385 H490 M340 425 H460"/>
+    <circle cx="400" cy="240" r="46" stroke="#fb923c"/>
+    <circle cx="400" cy="240" r="15" fill="#fb923c" stroke="none"/>
+    <path d="M590 205 Q638 240 590 275" stroke="#fb923c"/>
+    <path d="M622 170 Q702 240 622 310" stroke="#fb923c" opacity=".65"/>
+    <path d="M210 205 Q162 240 210 275" stroke="#fb923c"/>
+    <path d="M178 170 Q98 240 178 310" stroke="#fb923c" opacity=".65"/>
+  </g>
+</svg>

@@ -1,8 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import type { AccountOverview, AddressRecord } from "./account.server";
+import type { AccountOverview, AddressRecord, PublicReturnRecord } from "./account.server";
 import type { SessionUser } from "./auth.server";
-import type { ReturnRecord } from "./returns.server";
+import type { AnyTaxDocument } from "./invoicing";
 
 export const getAccount = createServerFn({ method: "GET" }).handler(
   async (): Promise<AccountOverview> => {
@@ -61,13 +61,21 @@ export const removeAddress = createServerFn({ method: "POST" })
 
 const returnSchema = z.object({
   orderId: z.string().uuid(),
-  items: z.array(z.object({ productId: z.string().min(1), quantity: z.number().int().min(1).max(99) })).min(1),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        options: z.record(z.string().max(60), z.string().max(80)).optional(),
+        quantity: z.number().int().min(1).max(99),
+      }),
+    )
+    .min(1),
   reason: z.string().trim().min(3).max(500),
 });
 
 export const submitReturnRequest = createServerFn({ method: "POST" })
   .validator((data: unknown) => returnSchema.parse(data))
-  .handler(async ({ data }): Promise<ReturnRecord> => {
+  .handler(async ({ data }): Promise<PublicReturnRecord> => {
     const account = await import("./account.server");
     return account.requestReturn(data);
   });
@@ -84,4 +92,11 @@ export const removePaymentMethod = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const account = await import("./account.server");
     return account.removeSavedMethod(data.id);
+  });
+
+export const getCustomerDocument = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
+  .handler(async ({ data }): Promise<AnyTaxDocument> => {
+    const account = await import("./account.server");
+    return account.getAccountDocument(data.id);
   });

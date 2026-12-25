@@ -2,7 +2,6 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
   CreditCard,
-  Gift,
   LogOut,
   MapPin,
   Package,
@@ -23,9 +22,9 @@ import {
   submitReturnRequest,
   updatePassword,
 } from "@/lib/account";
-import { logoutAccount } from "@/lib/auth";
+import { logoutAccount, resendVerificationEmail } from "@/lib/auth";
 import type { AccountOverview } from "@/lib/account.server";
-import { formatPrice } from "@/lib/shop-data";
+import { formatPrice } from "@/lib/catalog-meta";
 
 const TABS = [
   { id: "profile", label: "Profile", icon: UserIcon },
@@ -33,7 +32,6 @@ const TABS = [
   { id: "returns", label: "Returns", icon: RotateCcw },
   { id: "payment-methods", label: "Payment methods", icon: CreditCard },
   { id: "addresses", label: "Addresses", icon: MapPin },
-  { id: "loyalty", label: "Loyalty", icon: Gift },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -53,6 +51,10 @@ export const Route = createFileRoute("/account")({
 
 const field =
   "w-full border border-input bg-background px-3 py-2 text-sm outline-none focus:border-primary";
+
+const lineOptionsKey = (options?: Record<string, string>) => JSON.stringify(options ?? {});
+const orderLineKey = (line: { productId: string; options?: Record<string, string> }) =>
+  `${line.productId}:${lineOptionsKey(line.options)}`;
 
 const statusClass = (status: string) => {
   if (["paid", "fulfilled"].includes(status)) return "bg-primary/15 text-navy";
@@ -213,9 +215,14 @@ function Account() {
   const submitReturn = async (event: FormEvent) => {
     event.preventDefault();
     if (!returnOrderId) return;
-    const items = Object.entries(returnQtys)
-      .filter(([, qty]) => qty > 0)
-      .map(([productId, quantity]) => ({ productId, quantity }));
+    const activeOrder = data?.orders.find((order) => order.id === returnOrderId) ?? null;
+    const items = (activeOrder?.lines ?? [])
+      .map((line) => ({
+        productId: line.productId,
+        options: line.options,
+        quantity: returnQtys[orderLineKey(line)] ?? 0,
+      }))
+      .filter((item) => item.quantity > 0);
     if (items.length === 0) {
       toast.error("Select at least one item quantity to return.");
       return;
@@ -246,7 +253,7 @@ function Account() {
   };
 
   const activeOrder = returnOrderId
-    ? data.orders.find((order) => order.id === returnOrderId) ?? null
+    ? (data.orders.find((order) => order.id === returnOrderId) ?? null)
     : null;
 
   return (
@@ -277,6 +284,25 @@ function Account() {
           </div>
         </div>
       </section>
+
+      {!data.user.emailVerified && (
+        <div className="border-b border-amber-500/40 bg-amber-50">
+          <div className="container-site flex flex-wrap items-center justify-between gap-3 py-3 text-sm text-amber-900">
+            <span>
+              Please verify <strong>{data.user.email}</strong> so order confirmations, shipping
+              updates and refund notices reach your inbox.
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void save(() => resendVerificationEmail(), "Verification email sent")}
+              className="border border-amber-700/40 px-3 py-1.5 text-xs font-semibold uppercase tracking-[0.12em] hover:bg-amber-100 disabled:opacity-50"
+            >
+              Resend verification email
+            </button>
+          </div>
+        </div>
+      )}
 
       <section className="container-site grid gap-8 py-12 lg:grid-cols-[220px_1fr]">
         <nav className="flex flex-wrap gap-2 lg:flex-col" aria-label="Account sections">
@@ -390,9 +416,9 @@ function Account() {
                 </p>
               )}
               {data.orders.map((order) => {
-                const returnable =
-                  ["paid", "fulfilled", "partially_refunded"].includes(order.status) &&
-                  data.user.email.toLowerCase() === order.customer.email.toLowerCase();
+                const returnable = ["paid", "fulfilled", "partially_refunded"].includes(
+                  order.status,
+                );
                 return (
                   <article key={order.id} className="border border-border p-5">
                     <div className="flex flex-wrap items-center justify-between gap-3">
@@ -403,20 +429,27 @@ function Account() {
                           {order.lines.reduce((sum, line) => sum + line.quantity, 0)} items
                         </p>
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2">
                         <span
                           className={`px-2 py-1 text-[0.65rem] font-semibold uppercase tracking-[0.12em] ${statusClass(order.status)}`}
                         >
                           {order.status.replace(/_/g, " ")}
                         </span>
-                        <span className="font-display text-xl font-semibold text-navy">
-                          {formatPrice(order.total / 100)}
-                        </span>
+                        {order.fulfillmentStatus !== "unfulfilled" && (
+                          <span
+                            className={`px-2 py-1 text-[0.65rem] font-semibold uppercase tracking-[0.12em] ${statusClass(order.fulfillmentStatus === "fulfilled" ? "fulfilled" : "pending")}`}
+                          >
+                            {order.fulfillmentStatus.replace(/_/g, " ")}
+                          </span>
+                        )}
                       </div>
+                      <span className="font-display text-xl font-semibold text-navy">
+                        {formatPrice(order.total / 100)}
+                      </span>
                     </div>
                     <ul className="mt-4 space-y-1 border-t border-border pt-3 text-sm">
                       {order.lines.map((line) => (
-                        <li key={`${line.sku}-${JSON.stringify(line.options)}`} className="flex justify-between gap-4">
+                        <li key={orderLineKey(line)} className="flex justify-between gap-4">
                           <span>
                             {line.quantity} × {line.name}
                             {Object.keys(line.options).length > 0 && (
@@ -434,6 +467,104 @@ function Account() {
                       <p className="mt-2 text-xs text-muted-foreground">
                         Discount applied: −{formatPrice(order.discount / 100)}
                       </p>
+                    )}
+                    {order.shippingAmount > 0 && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Delivery{order.shippingName ? ` (${order.shippingName})` : ""}:{" "}
+                        {formatPrice(order.shippingAmount / 100)}
+                      </p>
+                    )}
+                    {order.taxAmount > 0 && (
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        VAT ({Number((order.taxRateBp / 100).toFixed(2))}%{" "}
+                        {order.taxInclusive ? "included" : "added"}):{" "}
+                        {formatPrice(order.taxAmount / 100)}
+                      </p>
+                    )}
+                    {order.shipments.length > 0 && (
+                      <div className="mt-3 border-t border-border pt-3">
+                        <p className="text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                          Shipments
+                        </p>
+                        <ul className="mt-1 space-y-1.5 text-sm">
+                          {order.shipments.map((shipment) => (
+                            <li
+                              key={shipment.id}
+                              className="flex flex-wrap items-start justify-between gap-2"
+                            >
+                              <span>
+                                <span className="font-medium">{shipment.reference}</span> ·{" "}
+                                {shipment.carrier}
+                                {shipment.service ? ` (${shipment.service})` : ""} ·{" "}
+                                <span className="uppercase">{shipment.status}</span>
+                                {shipment.trackingNumber && (
+                                  <span className="block text-xs text-muted-foreground">
+                                    Tracking: {shipment.trackingNumber}
+                                  </span>
+                                )}
+                                {shipment.items.length > 0 && (
+                                  <span className="block text-xs text-muted-foreground">
+                                    {shipment.items
+                                      .map((item) => `${item.quantity} × ${item.name}`)
+                                      .join(", ")}
+                                  </span>
+                                )}
+                              </span>
+                              {shipment.trackingUrl &&
+                                /^https?:\/\//i.test(shipment.trackingUrl) && (
+                                  <a
+                                    href={shipment.trackingUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-xs font-semibold text-primary hover:underline"
+                                  >
+                                    Track shipment
+                                  </a>
+                                )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {order.events.length > 0 && (
+                      <details className="mt-3 border-t border-border pt-3">
+                        <summary className="cursor-pointer text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                          Order timeline ({order.events.length})
+                        </summary>
+                        <ol className="mt-2 space-y-2">
+                          {order.events.map((event) => (
+                            <li
+                              key={event.id}
+                              className="border-l-2 border-primary/40 pl-2 text-xs"
+                            >
+                              <p className="font-medium text-navy">{event.title}</p>
+                              {event.description && (
+                                <p className="text-muted-foreground">{event.description}</p>
+                              )}
+                              <p className="text-[0.65rem] text-muted-foreground">
+                                {new Date(event.createdAt).toLocaleString("en-AE")}
+                              </p>
+                            </li>
+                          ))}
+                        </ol>
+                      </details>
+                    )}
+                    {data.documents.some((doc) => doc.orderId === order.id) && (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {data.documents
+                          .filter((doc) => doc.orderId === order.id)
+                          .map((doc) => (
+                            <Link
+                              key={doc.id}
+                              to="/documents/$documentId"
+                              params={{ documentId: doc.id }}
+                              className="btn-ghost !py-1.5 text-xs"
+                            >
+                              {doc.kind === "credit-note" ? "Credit note" : "Tax invoice"}{" "}
+                              {doc.number}
+                            </Link>
+                          ))}
+                      </div>
                     )}
                     {returnable && (
                       <button
@@ -464,35 +595,44 @@ function Account() {
                     Return items from {activeOrder.reference}
                   </h3>
                   <div className="mt-4 space-y-2">
-                    {activeOrder.lines.map((line) => (
-                      <label
-                        key={line.productId}
-                        className="flex items-center justify-between gap-4 text-sm"
-                      >
-                        <span>
-                          {line.name}{" "}
-                          <span className="text-xs text-muted-foreground">
-                            (ordered {line.quantity})
+                    {activeOrder.lines.map((line) => {
+                      const key = orderLineKey(line);
+                      return (
+                        <label
+                          key={key}
+                          className="flex items-center justify-between gap-4 text-sm"
+                        >
+                          <span>
+                            {line.name}
+                            {Object.keys(line.options ?? {}).length > 0 && (
+                              <span className="text-xs text-muted-foreground">
+                                {" "}
+                                ({Object.values(line.options).join(", ")})
+                              </span>
+                            )}{" "}
+                            <span className="text-xs text-muted-foreground">
+                              (ordered {line.quantity})
+                            </span>
                           </span>
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={line.quantity}
-                          className="w-24 border border-input bg-background px-2 py-1 text-sm"
-                          value={returnQtys[line.productId] ?? 0}
-                          onChange={(e) =>
-                            setReturnQtys({
-                              ...returnQtys,
-                              [line.productId]: Math.max(
-                                0,
-                                Math.min(line.quantity, Number(e.target.value) || 0),
-                              ),
-                            })
-                          }
-                        />
-                      </label>
-                    ))}
+                          <input
+                            type="number"
+                            min={0}
+                            max={line.quantity}
+                            className="w-24 border border-input bg-background px-2 py-1 text-sm"
+                            value={returnQtys[key] ?? 0}
+                            onChange={(e) =>
+                              setReturnQtys({
+                                ...returnQtys,
+                                [key]: Math.max(
+                                  0,
+                                  Math.min(line.quantity, Number(e.target.value) || 0),
+                                ),
+                              })
+                            }
+                          />
+                        </label>
+                      );
+                    })}
                   </div>
                   <label className="mt-4 block">
                     <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
@@ -545,9 +685,15 @@ function Account() {
                   </div>
                   <p className="mt-3 text-sm text-muted-foreground">Reason: {item.reason}</p>
                   <ul className="mt-2 text-sm">
-                    {item.items.map((line) => (
-                      <li key={line.productId}>
+                    {item.items.map((line, index) => (
+                      <li key={`${orderLineKey(line)}-${index}`}>
                         {line.quantity} × {line.name}
+                        {Object.keys(line.options ?? {}).length > 0 && (
+                          <span className="text-xs text-muted-foreground">
+                            {" "}
+                            ({Object.values(line.options ?? {}).join(", ")})
+                          </span>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -650,7 +796,9 @@ function Account() {
                           </span>
                         )}
                       </p>
-                      <p>{address.name} · {address.phone}</p>
+                      <p>
+                        {address.name} · {address.phone}
+                      </p>
                       <p className="text-muted-foreground">
                         {address.address}, {address.city}, {address.country}
                       </p>
@@ -659,7 +807,10 @@ function Account() {
                       type="button"
                       aria-label="Delete address"
                       onClick={() =>
-                        void save(() => removeAddress({ data: { id: address.id } }), "Address removed")
+                        void save(
+                          () => removeAddress({ data: { id: address.id } }),
+                          "Address removed",
+                        )
                       }
                       className="text-muted-foreground hover:text-primary"
                     >
@@ -708,21 +859,6 @@ function Account() {
                   Save address
                 </button>
               </form>
-            </div>
-          )}
-
-          {tab === "loyalty" && (
-            <div className="max-w-xl border border-border p-6">
-              <p className="eyebrow">Loyalty programme</p>
-              <h2 className="mt-2 text-3xl font-semibold text-navy">Your points</h2>
-              <p className="mt-4 font-display text-6xl font-semibold text-primary">
-                {data.loyaltyPoints.toLocaleString("en-AE")}
-              </p>
-              <p className="mt-3 text-sm text-muted-foreground">
-                Earn 1 point for every AED 1 paid on completed orders. 1 point = 1 fils off
-                (100 points = AED 1). Tick “Redeem my loyalty points” at checkout to apply your
-                balance to your next order.
-              </p>
             </div>
           )}
         </div>

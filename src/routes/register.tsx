@@ -19,16 +19,23 @@ function Register() {
   const [form, setForm] = useState({ name: "", email: "", phone: "", password: "" });
   const [submitting, setSubmitting] = useState(false);
 
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const submitted = {
+      name: String(data.get("name") ?? "").trim() || form.name,
+      email: String(data.get("email") ?? "").trim() || form.email,
+      phone: String(data.get("phone") ?? "").trim() || form.phone,
+      password: String(data.get("password") ?? "") || form.password,
+    };
     setSubmitting(true);
     try {
       await registerAccount({
         data: {
-          name: form.name,
-          email: form.email,
-          phone: form.phone || undefined,
-          password: form.password,
+          name: submitted.name,
+          email: submitted.email,
+          phone: submitted.phone || undefined,
+          password: submitted.password,
         },
       });
       window.location.assign("/account");
@@ -48,7 +55,8 @@ function Register() {
           <p className="eyebrow">Account</p>
           <h1 className="mt-3 text-4xl font-semibold text-navy">Create an account</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Save addresses, view order history and request returns online.
+            Save addresses, view order history and request returns online. We will send a
+            verification link to your email after sign-up.
           </p>
           <div className="mt-6 space-y-4">
             <label className="block">
@@ -58,6 +66,7 @@ function Register() {
               <input
                 required
                 minLength={2}
+                name="name"
                 className={field}
                 value={form.name}
                 onChange={(e) => setForm({ ...form, name: e.target.value })}
@@ -70,6 +79,7 @@ function Register() {
               <input
                 required
                 type="email"
+                name="email"
                 autoComplete="email"
                 className={field}
                 value={form.email}
@@ -81,6 +91,7 @@ function Register() {
                 Phone (optional)
               </span>
               <input
+                name="phone"
                 className={field}
                 value={form.phone}
                 onChange={(e) => setForm({ ...form, phone: e.target.value })}
@@ -93,6 +104,7 @@ function Register() {
               <input
                 required
                 type="password"
+                name="password"
                 minLength={8}
                 autoComplete="new-password"
                 className={field}
@@ -101,7 +113,11 @@ function Register() {
               />
             </label>
           </div>
-          <button type="submit" disabled={submitting} className="btn-brand mt-6 w-full justify-center">
+          <button
+            type="submit"
+            disabled={submitting}
+            className="btn-brand mt-6 w-full justify-center"
+          >
             <UserPlus size={14} /> {submitting ? "Creating account…" : "Create account"}
           </button>
           <p className="mt-4 text-sm text-muted-foreground">

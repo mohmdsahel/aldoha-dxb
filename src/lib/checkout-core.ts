@@ -1,4 +1,6 @@
-import type { Product } from "./shop-data";
+import type { Product } from "./catalog-meta";
+
+type CheckoutProduct = Product & { sku: string };
 
 export type CheckoutItemInput = {
   productId: string;
@@ -22,7 +24,7 @@ export class CheckoutError extends Error {}
  * stock information coming from the browser is ignored.
  */
 export const buildCheckoutLines = (
-  products: Product[],
+  products: CheckoutProduct[],
   items: CheckoutItemInput[],
 ): PricedLine[] => {
   const byId = new Map(products.map((product) => [product.id, product]));

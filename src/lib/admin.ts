@@ -3,13 +3,14 @@ import { z } from "zod";
 import { PROMOTION_TYPES, type Promotion } from "./promotions";
 import { ROLES, type Role } from "./rbac";
 import type { Order, OrderStatus } from "./orders.server";
+import type { DisputeRecord, RefundRecord, ReturnRecord, ReturnStatus } from "./returns.server";
+import type { AnyTaxDocument, DocumentSummary } from "./invoicing";
+import type { ShippingRate, ShippingZoneWithRates, TaxSettings } from "./pricing";
 import type {
-  DisputeRecord,
-  RefundRecord,
-  ReturnRecord,
-  ReturnStatus,
-} from "./returns.server";
-import type {
+  AdminEmailWorkspace,
+  AdminFulfillmentWorkspace,
+  AdminOrderDetail,
+  AdminPackingSlip,
   AdminSettings,
   AdminUser,
   AuditRow,
@@ -18,6 +19,8 @@ import type {
   InventoryRow,
   ReportSummary,
 } from "./admin.server";
+import type { EmailProcessResult } from "./email.server";
+import type { CancelOrderResult, Shipment } from "./fulfillment.server";
 
 const emptyToUndefined = (value: unknown) =>
   typeof value === "string" && value.trim() === "" ? undefined : value;
@@ -72,15 +75,191 @@ export const setAdminOrderStatus = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }): Promise<Order> => {
     const admin = await import("./admin.server");
-    return admin.updateOrderStatus({ orderId: data.orderId, status: data.status, ...(data.reason ? { reason: data.reason } : {}) });
+    return admin.updateOrderStatus({
+      orderId: data.orderId,
+      status: data.status,
+      ...(data.reason ? { reason: data.reason } : {}),
+    });
   });
 
-export const getAdminInventory = createServerFn({ method: "GET" }).handler(
-  async (): Promise<{ products: InventoryRow[]; logs: InventoryLogRow[]; live: boolean }> => {
+export const getAdminFulfillmentWorkspace = createServerFn({ method: "GET" }).handler(
+  async (): Promise<AdminFulfillmentWorkspace> => {
     const admin = await import("./admin.server");
-    return admin.listInventory();
+    return admin.listFulfillmentWorkspace();
   },
 );
+
+const shipmentItemSchema = z.object({
+  lineIndex: z.number().int().min(0).max(1000),
+  quantity: z.number().int().min(1).max(999),
+});
+
+const optionalText = z.preprocess(
+  emptyToUndefined,
+  z.string().trim().max(500).nullable().optional(),
+);
+
+export const createAdminShipment = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z
+      .object({
+        orderId: z.string().uuid(),
+        items: z.array(shipmentItemSchema).min(1).max(200),
+        carrier: z.string().trim().min(2).max(120),
+        service: z.string().trim().max(120).optional(),
+        trackingNumber: optionalText,
+        trackingUrl: optionalText,
+        notes: z.string().max(500).optional(),
+        status: z.enum(["pending", "shipped"]).default("shipped"),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<Shipment> => {
+    const admin = await import("./admin.server");
+    return admin.createAdminShipment({
+      orderId: data.orderId,
+      items: data.items,
+      carrier: data.carrier,
+      ...(data.service !== undefined ? { service: data.service } : {}),
+      ...(data.trackingNumber !== undefined ? { trackingNumber: data.trackingNumber } : {}),
+      ...(data.trackingUrl !== undefined ? { trackingUrl: data.trackingUrl } : {}),
+      ...(data.notes !== undefined ? { notes: data.notes } : {}),
+      status: data.status,
+    });
+  });
+
+export const markAdminShipmentShipped = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z
+      .object({
+        shipmentId: z.string().uuid(),
+        carrier: z.string().trim().max(120).optional(),
+        service: z.string().trim().max(120).optional(),
+        trackingNumber: optionalText,
+        trackingUrl: optionalText,
+        notes: z.string().max(500).optional(),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<Shipment> => {
+    const admin = await import("./admin.server");
+    return admin.markAdminShipmentShipped(data.shipmentId, {
+      ...(data.carrier !== undefined ? { carrier: data.carrier } : {}),
+      ...(data.service !== undefined ? { service: data.service } : {}),
+      ...(data.trackingNumber !== undefined ? { trackingNumber: data.trackingNumber } : {}),
+      ...(data.trackingUrl !== undefined ? { trackingUrl: data.trackingUrl } : {}),
+      ...(data.notes !== undefined ? { notes: data.notes } : {}),
+    });
+  });
+
+export const markAdminShipmentDelivered = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ shipmentId: z.string().uuid() }).parse(data))
+  .handler(async ({ data }): Promise<Shipment> => {
+    const admin = await import("./admin.server");
+    return admin.markAdminShipmentDelivered(data.shipmentId);
+  });
+
+export const cancelAdminShipment = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z
+      .object({
+        shipmentId: z.string().uuid(),
+        reason: z.string().trim().min(3).max(300),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<Shipment> => {
+    const admin = await import("./admin.server");
+    return admin.cancelAdminShipment({ shipmentId: data.shipmentId, reason: data.reason });
+  });
+
+export const cancelAdminOrder = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z
+      .object({
+        orderId: z.string().uuid(),
+        reason: z.string().trim().min(3).max(300),
+        restock: z.boolean().default(true),
+      })
+      .parse(data),
+  )
+  .handler(async ({ data }): Promise<CancelOrderResult> => {
+    const admin = await import("./admin.server");
+    return admin.cancelAdminOrder({
+      orderId: data.orderId,
+      reason: data.reason,
+      restock: data.restock,
+    });
+  });
+
+export const getAdminOrderDetail = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ orderId: z.string().uuid() }).parse(data))
+  .handler(async ({ data }): Promise<AdminOrderDetail> => {
+    const admin = await import("./admin.server");
+    return admin.getAdminOrderDetail(data.orderId);
+  });
+
+export const getAdminPackingSlip = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ orderId: z.string().uuid() }).parse(data))
+  .handler(async ({ data }): Promise<AdminPackingSlip> => {
+    const admin = await import("./admin.server");
+    return admin.getPackingSlip(data.orderId);
+  });
+
+export const getAdminEmails = createServerFn({ method: "GET" })
+  .validator((data: unknown) =>
+    z.object({ status: z.string().trim().max(20).optional() }).parse(data ?? {}),
+  )
+  .handler(async ({ data }): Promise<AdminEmailWorkspace> => {
+    const admin = await import("./admin.server");
+    return admin.listAdminEmails({ status: data.status || undefined });
+  });
+
+export const resendAdminEmail = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ id: z.string().trim().min(1).max(80) }).parse(data))
+  .handler(async ({ data }): Promise<EmailProcessResult> => {
+    const admin = await import("./admin.server");
+    return admin.resendAdminEmail(data.id);
+  });
+
+export const retryAdminEmailQueue = createServerFn({ method: "POST" }).handler(
+  async (): Promise<{ retried: number; result: EmailProcessResult }> => {
+    const admin = await import("./admin.server");
+    return admin.retryAdminEmailQueue();
+  },
+);
+
+export const processAdminEmailQueue = createServerFn({ method: "POST" }).handler(
+  async (): Promise<EmailProcessResult> => {
+    const admin = await import("./admin.server");
+    return admin.processAdminEmailQueue();
+  },
+);
+
+export const getAdminInventory = createServerFn({ method: "GET" })
+  .validator((data: unknown) =>
+    z
+      .object({
+        query: z.string().trim().max(200).optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      })
+      .parse(data ?? {}),
+  )
+  .handler(
+    async ({
+      data,
+    }): Promise<{
+      products: InventoryRow[];
+      logs: InventoryLogRow[];
+      live: boolean;
+      source: "shopify" | "focus6" | "database" | "static";
+      total: number;
+      matching: number;
+    }> => {
+      const admin = await import("./admin.server");
+      return admin.listInventory(data);
+    },
+  );
 
 export const setInventoryAdjustment = createServerFn({ method: "POST" })
   .validator((data: unknown) =>
@@ -92,7 +271,7 @@ export const setInventoryAdjustment = createServerFn({ method: "POST" })
       })
       .parse(data),
   )
-  .handler(async ({ data }) => {
+  .handler(async ({ data }): Promise<{ ok: true; quantity: number; available: number }> => {
     const admin = await import("./admin.server");
     return admin.adjustInventory(data);
   });
@@ -113,11 +292,17 @@ export const reconcileAdminPayment = createServerFn({ method: "POST" })
   .validator((data: unknown) => z.object({ orderId: z.string().uuid() }).parse(data))
   .handler(async ({ data }): Promise<Order> => {
     const admin = await import("./admin.server");
-    return admin.reconcileOrderPayment(data.orderId);
+    const order = await admin.reconcileOrderPayment(data.orderId);
+    await admin.flushEmailOutbox();
+    return order;
   });
 
 export const getAdminReturns = createServerFn({ method: "GET" }).handler(
-  async (): Promise<{ returns: ReturnRecord[]; refunds: RefundRecord[]; disputes: DisputeRecord[] }> => {
+  async (): Promise<{
+    returns: ReturnRecord[];
+    refunds: RefundRecord[];
+    disputes: DisputeRecord[];
+  }> => {
     const auth = await import("./auth.server");
     auth.requirePermission("orders.read");
     const returns = await import("./returns.server");
@@ -143,12 +328,15 @@ export const updateAdminReturn = createServerFn({ method: "POST" })
     const auth = await import("./auth.server");
     const actor = auth.requirePermission("orders.write");
     const returns = await import("./returns.server");
-    return returns.updateReturnStatus({
+    const updated = returns.updateReturnStatus({
       id: data.id,
       status: data.status as ReturnStatus,
       ...(data.adminNote !== undefined ? { adminNote: data.adminNote } : {}),
       actor: `user:${actor.id}`,
     });
+    const admin = await import("./admin.server");
+    await admin.flushEmailOutbox();
+    return updated;
   });
 
 export const createAdminRefund = createServerFn({ method: "POST" })
@@ -166,13 +354,16 @@ export const createAdminRefund = createServerFn({ method: "POST" })
     const auth = await import("./auth.server");
     const actor = auth.requirePermission("payments.write");
     const returns = await import("./returns.server");
-    return returns.createRefund({
+    const refund = await returns.createRefund({
       orderId: data.orderId,
       returnId: data.returnId ?? null,
       amount: data.amount,
       ...(data.reason ? { reason: data.reason } : {}),
       actor: `user:${actor.id}`,
     });
+    const admin = await import("./admin.server");
+    await admin.flushEmailOutbox();
+    return refund;
   });
 
 export const getAdminPromotions = createServerFn({ method: "GET" }).handler(
@@ -317,9 +508,248 @@ export const getAdminAudit = createServerFn({ method: "GET" }).handler(
   },
 );
 
-export const getAdminFraudFlags = createServerFn({ method: "GET" }).handler(
-  async () => {
-    const admin = await import("./admin.server");
-    return admin.listFraudFlags();
+export const getAdminFraudFlags = createServerFn({ method: "GET" }).handler(async () => {
+  const admin = await import("./admin.server");
+  return admin.listFraudFlags();
+});
+
+const adminProductsSchema = z.object({
+  query: z.string().trim().max(200).optional(),
+  category: z.string().trim().max(120).optional(),
+  status: z.string().trim().max(20).optional(),
+  page: z.number().int().min(1).max(5000).optional(),
+  pageSize: z.number().int().min(10).max(100).optional(),
+});
+
+export const getAdminProducts = createServerFn({ method: "GET" })
+  .validator((data: unknown) => adminProductsSchema.parse(data ?? {}))
+  .handler(async ({ data }) => {
+    const auth = await import("./auth.server");
+    auth.requirePermission("catalogue.read");
+    const catalogue = await import("./catalogue.server");
+    return catalogue.listAdminProducts(data);
+  });
+
+const productOptionSchema = z.object({
+  name: z.string().max(80),
+  values: z.array(z.string().max(120)).max(60),
+});
+
+const productSpecSchema = z.object({
+  label: z.string().max(80),
+  value: z.string().max(220),
+});
+
+const saveProductSchema = z.object({
+  id: z.string().min(1).max(160).optional(),
+  sku: z.string().trim().min(1).max(64),
+  name: z.string().trim().min(1).max(200),
+  slug: z.string().trim().max(160).optional(),
+  categorySlug: z.string().trim().min(1).max(120),
+  description: z.string().max(4000).optional(),
+  priceMinor: z.number().int().min(0).max(1_000_000_000),
+  currency: z.string().trim().max(3).optional(),
+  image: z.string().trim().max(300).optional(),
+  options: z.array(productOptionSchema).max(30).optional(),
+  specs: z.array(productSpecSchema).max(60).optional(),
+  status: z.enum(["active", "draft", "archived"]).optional(),
+  initialStock: z.number().int().min(0).max(10_000_000).optional(),
+});
+
+export const saveAdminProduct = createServerFn({ method: "POST" })
+  .validator((data: unknown) => saveProductSchema.parse(data))
+  .handler(async ({ data }) => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("catalogue.write");
+    const catalogue = await import("./catalogue.server");
+    return catalogue.saveAdminProduct(data, `user:${actor.id}`);
+  });
+
+export const deleteAdminProduct = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ id: z.string().min(1).max(160) }).parse(data))
+  .handler(async ({ data }) => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("catalogue.write");
+    const catalogue = await import("./catalogue.server");
+    return catalogue.deleteAdminProduct(data.id, `user:${actor.id}`);
+  });
+
+export const getAdminCategories = createServerFn({ method: "GET" }).handler(async () => {
+  const auth = await import("./auth.server");
+  auth.requirePermission("catalogue.read");
+  const catalogue = await import("./catalogue.server");
+  return catalogue.listAdminCategories();
+});
+
+const saveCategorySchema = z.object({
+  originalSlug: z.string().trim().min(1).max(100).optional(),
+  slug: z.string().trim().max(100).optional(),
+  title: z.string().trim().min(1).max(120),
+  blurb: z.string().max(500).optional(),
+  image: z.string().max(300).optional(),
+  sortOrder: z.number().int().min(0).max(100_000).optional(),
+});
+
+export const saveAdminCategory = createServerFn({ method: "POST" })
+  .validator((data: unknown) => saveCategorySchema.parse(data))
+  .handler(async ({ data }) => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("catalogue.write");
+    const catalogue = await import("./catalogue.server");
+    return catalogue.saveAdminCategory(data, `user:${actor.id}`);
+  });
+
+export const deleteAdminCategory = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ slug: z.string().min(1).max(100) }).parse(data))
+  .handler(async ({ data }) => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("catalogue.write");
+    const catalogue = await import("./catalogue.server");
+    return catalogue.deleteAdminCategory(data.slug, `user:${actor.id}`);
+  });
+
+export const getAdminMedia = createServerFn({ method: "GET" }).handler(async () => {
+  const auth = await import("./auth.server");
+  auth.requirePermission("catalogue.read");
+  const media = await import("./media.server");
+  return media.listMediaAssets();
+});
+
+export const saveAdminMedia = createServerFn({ method: "POST" })
+  .validator((data: unknown) =>
+    z.object({ id: z.string().uuid(), altText: z.string().max(200) }).parse(data),
+  )
+  .handler(async ({ data }) => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("catalogue.write");
+    const media = await import("./media.server");
+    return media.updateMediaAlt({
+      id: data.id,
+      altText: data.altText,
+      actor: `user:${actor.id}`,
+    });
+  });
+
+export const deleteAdminMedia = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
+  .handler(async ({ data }) => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("catalogue.write");
+    const media = await import("./media.server");
+    return media.deleteMediaAsset({ id: data.id, actor: `user:${actor.id}` });
+  });
+
+export type AdminShippingConfig = {
+  taxSettings: TaxSettings;
+  zones: ShippingZoneWithRates[];
+};
+
+export const getAdminShippingConfig = createServerFn({ method: "GET" }).handler(
+  async (): Promise<AdminShippingConfig> => {
+    const auth = await import("./auth.server");
+    auth.requirePermission("settings.read");
+    const pricing = await import("./pricing.server");
+    return pricing.getShippingConfig();
   },
 );
+
+const taxSettingsSchema = z.object({
+  vatEnabled: z.boolean(),
+  vatRateBp: z.number().int().min(0).max(10000),
+  pricesIncludeVat: z.boolean(),
+  sellerName: z.string().trim().min(2).max(160),
+  sellerTrn: z.string().trim().max(40),
+  sellerAddress: z.string().trim().min(5).max(300),
+  sellerEmail: z.union([z.string().trim().email().max(160), z.literal("")]),
+  sellerPhone: z.string().trim().max(40),
+});
+
+export const saveAdminTaxSettings = createServerFn({ method: "POST" })
+  .validator((data: unknown) => taxSettingsSchema.parse(data))
+  .handler(async ({ data }): Promise<TaxSettings> => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("settings.write");
+    const pricing = await import("./pricing.server");
+    return pricing.saveTaxSettings(data, `user:${actor.id}`);
+  });
+
+const shippingZoneSchema = z.object({
+  id: z.string().uuid().optional().nullable(),
+  name: z.string().trim().min(2).max(120),
+  countries: z.array(z.string().trim().min(1).max(60)).min(1).max(250),
+  emirates: z.array(z.string().trim().min(1).max(80)).max(20),
+  priority: z.number().int().min(-1000).max(1000),
+  active: z.boolean(),
+});
+
+export const saveAdminShippingZone = createServerFn({ method: "POST" })
+  .validator((data: unknown) => shippingZoneSchema.parse(data))
+  .handler(async ({ data }): Promise<ShippingZoneWithRates> => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("settings.write");
+    const pricing = await import("./pricing.server");
+    return pricing.saveShippingZone(data, `user:${actor.id}`);
+  });
+
+export const deleteAdminShippingZone = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
+  .handler(async ({ data }): Promise<{ ok: true }> => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("settings.write");
+    const pricing = await import("./pricing.server");
+    pricing.deleteShippingZone(data.id, `user:${actor.id}`);
+    return { ok: true };
+  });
+
+const shippingRateSchema = z.object({
+  id: z.string().uuid().optional().nullable(),
+  zoneId: z.string().uuid(),
+  name: z.string().trim().min(2).max(120),
+  description: z.string().trim().max(240).default(""),
+  amountMinor: z.number().int().min(0).max(1_000_000_000),
+  perItem: z.boolean().default(false),
+  freeThresholdMinor: z.number().int().min(0).max(1_000_000_000).nullable(),
+  minDays: z.number().int().min(0).max(365).nullable(),
+  maxDays: z.number().int().min(0).max(365).nullable(),
+  active: z.boolean(),
+  sortOrder: z.number().int().min(-10_000).max(10_000).default(0),
+});
+
+export const saveAdminShippingRate = createServerFn({ method: "POST" })
+  .validator((data: unknown) => shippingRateSchema.parse(data))
+  .handler(async ({ data }): Promise<ShippingRate> => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("settings.write");
+    const pricing = await import("./pricing.server");
+    return pricing.saveShippingRate(data, `user:${actor.id}`);
+  });
+
+export const deleteAdminShippingRate = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
+  .handler(async ({ data }): Promise<{ ok: true }> => {
+    const auth = await import("./auth.server");
+    const actor = auth.requirePermission("settings.write");
+    const pricing = await import("./pricing.server");
+    pricing.deleteShippingRate(data.id, `user:${actor.id}`);
+    return { ok: true };
+  });
+
+export const getAdminInvoices = createServerFn({ method: "GET" }).handler(
+  async (): Promise<{ invoices: DocumentSummary[]; creditNotes: DocumentSummary[] }> => {
+    const auth = await import("./auth.server");
+    auth.requirePermission("orders.read");
+    const invoices = await import("./invoices.server");
+    return invoices.listTaxDocuments();
+  },
+);
+
+export const getAdminDocument = createServerFn({ method: "POST" })
+  .validator((data: unknown) => z.object({ id: z.string().uuid() }).parse(data))
+  .handler(async ({ data }): Promise<AnyTaxDocument> => {
+    const auth = await import("./auth.server");
+    auth.requirePermission("orders.read");
+    const invoices = await import("./invoices.server");
+    const document = invoices.getDocumentById(data.id);
+    if (!document) throw new Error("Document not found.");
+    return document;
+  });

@@ -18,6 +18,7 @@ dist-ssr
 
 # Local order database (SQLite)
 data/
+backups/
 
 # Local secrets (Stripe key, Focus6 credentials)
 .env
@@ -27,6 +28,9 @@ data/
 # Wrangler / Cloudflare
 .wrangler/
 .dev.vars
+
+# Vercel build output / local project link
+.vercel
 
 # Editor directories and files
 .vscode/*

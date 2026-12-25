@@ -4,12 +4,17 @@ import {
   BarChart3,
   Boxes,
   CreditCard,
+  FileText,
   LayoutDashboard,
+  Layers,
   LogOut,
+  Mail,
   Package,
+  PackageCheck,
   RotateCcw,
   Settings,
   Tag,
+  Truck,
   Users,
 } from "lucide-react";
 import { getCurrentUser, logoutAccount } from "@/lib/auth";
@@ -30,12 +35,28 @@ const NAV: Array<{
   permission: Permission;
   exact?: boolean;
 }> = [
-  { to: "/admin", label: "Dashboard", icon: LayoutDashboard, permission: "orders.read", exact: true },
+  {
+    to: "/admin",
+    label: "Dashboard",
+    icon: LayoutDashboard,
+    permission: "orders.read",
+    exact: true,
+  },
   { to: "/admin/orders", label: "Orders", icon: Package, permission: "orders.read" },
+  {
+    to: "/admin/shipments",
+    label: "Fulfillment",
+    icon: PackageCheck,
+    permission: "fulfillment.read",
+  },
+  { to: "/admin/catalogue", label: "Catalogue", icon: Layers, permission: "catalogue.read" },
   { to: "/admin/inventory", label: "Inventory", icon: Boxes, permission: "inventory.read" },
   { to: "/admin/payments", label: "Payments", icon: CreditCard, permission: "payments.read" },
   { to: "/admin/returns", label: "Returns & disputes", icon: RotateCcw, permission: "orders.read" },
+  { to: "/admin/invoices", label: "Invoices", icon: FileText, permission: "orders.read" },
+  { to: "/admin/emails", label: "Emails", icon: Mail, permission: "emails.read" },
   { to: "/admin/offers", label: "Offers", icon: Tag, permission: "offers.read" },
+  { to: "/admin/shipping", label: "Shipping & VAT", icon: Truck, permission: "settings.read" },
   { to: "/admin/users", label: "Users", icon: Users, permission: "users.read" },
   { to: "/admin/reports", label: "Reports", icon: BarChart3, permission: "reports.read" },
   { to: "/admin/settings", label: "Settings", icon: Settings, permission: "settings.read" },
@@ -93,8 +114,8 @@ function AdminLayout() {
         <p className="eyebrow">Admin</p>
         <h1 className="text-4xl font-semibold text-navy">No access</h1>
         <p className="max-w-md text-sm text-muted-foreground">
-          Your account does not have staff permissions. Contact an administrator if you believe
-          this is a mistake.
+          Your account does not have staff permissions. Contact an administrator if you believe this
+          is a mistake.
         </p>
         <Link to="/account" className="btn-ghost">
           Back to your account
@@ -112,7 +133,7 @@ function AdminLayout() {
 
   return (
     <div className="min-h-screen bg-secondary text-foreground">
-      <header className="border-b border-border bg-navy text-navy-foreground">
+      <header className="border-b border-border bg-navy text-navy-foreground print:hidden">
         <div className="flex items-center justify-between gap-4 px-5 py-3">
           <div className="flex items-center gap-3">
             <Link to="/" className="font-display text-lg font-semibold uppercase tracking-wide">
@@ -137,7 +158,7 @@ function AdminLayout() {
         </div>
       </header>
       <div className="flex min-h-[calc(100vh-49px)] flex-col lg:flex-row">
-        <aside className="border-b border-border bg-background lg:w-56 lg:flex-none lg:border-b-0 lg:border-r">
+        <aside className="border-b border-border bg-background lg:w-56 lg:flex-none lg:border-b-0 lg:border-r print:hidden">
           <nav className="flex flex-wrap gap-1 p-3 lg:flex-col" aria-label="Admin modules">
             {items.map((item) => (
               <Link
@@ -152,7 +173,7 @@ function AdminLayout() {
             ))}
           </nav>
         </aside>
-        <main className="min-w-0 flex-1 p-5 lg:p-7">
+        <main className="min-w-0 flex-1 p-5 lg:p-7 print:bg-white print:p-0">
           <Outlet />
         </main>
       </div>

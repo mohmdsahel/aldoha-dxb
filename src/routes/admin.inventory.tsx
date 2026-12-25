@@ -22,16 +22,34 @@ function AdminInventory() {
   const [products, setProducts] = useState<InventoryRow[]>([]);
   const [logs, setLogs] = useState<InventoryLogRow[]>([]);
   const [live, setLive] = useState(false);
+  const [source, setSource] = useState<"shopify" | "focus6" | "database" | "static">("database");
   const [error, setError] = useState("");
   const [form, setForm] = useState({ productId: "", delta: 1, reason: "Stock received" });
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [total, setTotal] = useState(0);
+  const [matching, setMatching] = useState(0);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
+  const tableProducts = products.slice(0, 100);
+  const selectProducts = products.slice(0, 200);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search.trim()), 200);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const load = useCallback(async (query: string) => {
     try {
-      const result = await getAdminInventory();
+      const result = await getAdminInventory({
+        data: query ? { query, limit: 200 } : { limit: 200 },
+      });
       setProducts(result.products);
       setLogs(result.logs);
       setLive(result.live);
+      setSource(result.source);
+      setTotal(result.total);
+      setMatching(result.matching);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load inventory.");
@@ -39,8 +57,8 @@ function AdminInventory() {
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    void load(debouncedSearch);
+  }, [load, debouncedSearch]);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -50,12 +68,12 @@ function AdminInventory() {
     }
     setBusy(true);
     try {
-      await setInventoryAdjustment({
+      const result = await setInventoryAdjustment({
         data: { productId: form.productId, delta: form.delta, reason: form.reason },
       });
-      toast.success("Stock adjustment recorded");
+      toast.success(`Stock updated: ${result.quantity} on hand`);
       setForm({ ...form, delta: 1 });
-      await load();
+      await load(debouncedSearch);
     } catch (err) {
       toast.error("Adjustment failed", {
         description: err instanceof Error ? err.message : "Please try again.",
@@ -71,9 +89,13 @@ function AdminInventory() {
         <p className="eyebrow">Warehouse</p>
         <h1 className="mt-1 text-3xl font-semibold text-navy">Inventory management</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          {live
-            ? "Live stock and prices are coming from Focus6."
-            : "Focus6 is not connected — showing the built-in catalogue."}
+          {source === "shopify"
+            ? "Catalogue, stock and prices are managed in Shopify. Manual adjustments below are recorded locally for audit only and do not change Shopify inventory."
+            : live
+              ? "Live stock and prices are coming from Focus6."
+              : source === "database"
+                ? "Stock is stored in the local SQLite database. Adjustments below update available storefront stock immediately and are written to the inventory ledger."
+                : "Focus6 is not connected and the local catalogue is unavailable — showing the built-in fallback catalogue."}
         </p>
       </div>
 
@@ -89,16 +111,17 @@ function AdminInventory() {
             onChange={(e) => setForm({ ...form, productId: e.target.value })}
           >
             <option value="">Select a product…</option>
-            {products.map((product) => (
+            {selectProducts.map((product) => (
               <option key={product.productId} value={product.productId}>
-                {product.sku} — {product.name}
+                {product.sku} — {product.name} ({product.quantity} on hand)
               </option>
             ))}
           </select>
           <input
             required
             type="number"
-            aria-label="Delta"
+            aria-label="Stock change"
+            placeholder="+/- quantity"
             className={inputClass}
             value={form.delta}
             onChange={(e) => setForm({ ...form, delta: Number(e.target.value) || 0 })}
@@ -114,9 +137,26 @@ function AdminInventory() {
             Record
           </button>
         </form>
+        <div className="mt-3">
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter by SKU, product or category…"
+            aria-label="Filter catalogue stock"
+            className={inputClass}
+          />
+          <p className="mt-1 text-xs text-muted-foreground">
+            Showing {tableProducts.length} of {matching.toLocaleString("en-AE")} matching products (
+            {total.toLocaleString("en-AE")} total). Refine the filter to find a specific SKU.
+          </p>
+        </div>
       </Panel>
 
-      <Panel title="Catalogue stock" subtitle={`${products.length} products`}>
+      <Panel
+        title="Catalogue stock"
+        subtitle={`${matching.toLocaleString("en-AE")} matching / ${total.toLocaleString("en-AE")} products`}
+      >
         <div className="overflow-x-auto">
           <table className={tableClass}>
             <thead>
@@ -125,22 +165,26 @@ function AdminInventory() {
                 <th className={thClass}>Product</th>
                 <th className={thClass}>Category</th>
                 <th className={thClass}>Price</th>
+                <th className={thClass}>On hand</th>
+                <th className={thClass}>Reserved</th>
+                <th className={thClass}>Available</th>
                 <th className={thClass}>Availability</th>
-                <th className={thClass}>Logged adjustment</th>
               </tr>
             </thead>
             <tbody>
-              {products.map((product) => (
+              {tableProducts.map((product) => (
                 <tr key={product.productId}>
                   <td className={tdClass}>{product.sku}</td>
                   <td className={tdClass}>{product.name}</td>
                   <td className={tdClass}>{product.category}</td>
                   <td className={tdClass}>{formatAed(product.price * 100)}</td>
+                  <td className={tdClass}>{product.quantity}</td>
+                  <td className={tdClass}>{product.reserved}</td>
+                  <td className={tdClass}>{product.available}</td>
                   <td className={tdClass}>
                     <StatusPill status={product.inStock ? "active" : "pending"} />
                     {!product.inStock && <span className="ml-1 text-xs">Out of stock</span>}
                   </td>
-                  <td className={tdClass}>{product.loggedAdjustments}</td>
                 </tr>
               ))}
             </tbody>
@@ -148,14 +192,20 @@ function AdminInventory() {
         </div>
       </Panel>
 
-      <Panel title="Recent inventory movements" subtitle="Sales, returns and manual adjustments">
+      <Panel
+        title="Recent inventory movements"
+        subtitle="Reservations, sales, returns and manual adjustments"
+      >
         <div className="overflow-x-auto">
           <table className={tableClass}>
             <thead>
               <tr>
                 <th className={thClass}>Date</th>
                 <th className={thClass}>SKU</th>
-                <th className={thClass}>Delta</th>
+                <th className={thClass}>On hand Δ</th>
+                <th className={thClass}>Reserved Δ</th>
+                <th className={thClass}>On hand after</th>
+                <th className={thClass}>Available after</th>
                 <th className={thClass}>Reason</th>
               </tr>
             </thead>
@@ -165,6 +215,11 @@ function AdminInventory() {
                   <td className={tdClass}>{new Date(log.createdAt).toLocaleString("en-AE")}</td>
                   <td className={tdClass}>{log.sku}</td>
                   <td className={tdClass}>{log.delta > 0 ? `+${log.delta}` : log.delta}</td>
+                  <td className={tdClass}>
+                    {log.reservedDelta > 0 ? `+${log.reservedDelta}` : log.reservedDelta}
+                  </td>
+                  <td className={tdClass}>{log.balanceAfter}</td>
+                  <td className={tdClass}>{log.availableAfter}</td>
                   <td className={tdClass}>{log.reason}</td>
                 </tr>
               ))}

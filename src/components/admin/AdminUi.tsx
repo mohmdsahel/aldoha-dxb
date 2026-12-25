@@ -40,14 +40,22 @@ export function Panel({
 }
 
 export function StatusPill({ status }: { status: string }) {
-  const tone =
-    ["paid", "fulfilled", "succeeded", "active", "received", "refunded"].includes(status)
-      ? "bg-primary/15 text-navy"
-      : ["failed", "expired", "cancelled", "rejected", "suspended", "block", "lost"].includes(status)
-        ? "bg-destructive/10 text-destructive"
-        : ["pending", "requested", "approved", "review", "disputed", "partially_refunded"].includes(status)
-          ? "bg-navy/10 text-navy"
-          : "bg-secondary text-muted-foreground";
+  const tone = ["paid", "fulfilled", "succeeded", "active", "received", "refunded"].includes(status)
+    ? "bg-primary/15 text-navy"
+    : ["failed", "expired", "cancelled", "rejected", "suspended", "block", "lost"].includes(status)
+      ? "bg-destructive/10 text-destructive"
+      : [
+            "pending",
+            "requested",
+            "approved",
+            "review",
+            "disputed",
+            "partially_refunded",
+            "partially_fulfilled",
+            "shipped",
+          ].includes(status)
+        ? "bg-navy/10 text-navy"
+        : "bg-secondary text-muted-foreground";
   return (
     <span
       className={`inline-block px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-[0.1em] ${tone}`}

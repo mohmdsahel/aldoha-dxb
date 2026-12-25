@@ -2,7 +2,14 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { getAdminAudit, getAdminFraudFlags, getAdminSettingsInfo } from "@/lib/admin";
 import type { AdminSettings, AuditRow } from "@/lib/admin.server";
-import { AdminError, Panel, StatusPill, tableClass, tdClass, thClass } from "@/components/admin/AdminUi";
+import {
+  AdminError,
+  Panel,
+  StatusPill,
+  tableClass,
+  tdClass,
+  thClass,
+} from "@/components/admin/AdminUi";
 
 export const Route = createFileRoute("/admin/settings")({
   component: AdminSettingsPage,
@@ -62,12 +69,56 @@ function AdminSettingsPage() {
           <dl className="grid gap-3 sm:grid-cols-2">
             <SettingRow label="Environment" value={settings.nodeEnv} />
             <SettingRow label="App origin" value={settings.appOrigin ?? "Not set"} />
-            <SettingRow label="Database path" value={settings.dbPath ?? "Default (data/orders.sqlite)"} />
-            <SettingRow label="Admin bootstrap configured" value={settings.adminSeedConfigured ? "Yes" : "No"} ok={settings.adminSeedConfigured} />
-            <SettingRow label="Stripe API" value={settings.stripeConfigured ? "Connected" : "Not connected"} ok={settings.stripeConfigured} />
-            <SettingRow label="Stripe webhook secret" value={settings.stripeWebhookConfigured ? "Configured" : "Not configured"} ok={settings.stripeWebhookConfigured} />
-            <SettingRow label="Demo payments" value={settings.demoPaymentsEnabled ? "Enabled (non-production)" : "Disabled"} ok={!settings.demoPaymentsEnabled} />
-            <SettingRow label="Focus6 stock system" value={settings.focus6Configured ? settings.focus6Url ?? "Connected" : "Not connected"} ok={settings.focus6Configured} />
+            <SettingRow
+              label="Database path"
+              value={settings.dbPath ?? "Default (data/orders.sqlite)"}
+            />
+            <SettingRow
+              label="Admin bootstrap configured"
+              value={settings.adminSeedConfigured ? "Yes" : "No"}
+              ok={settings.adminSeedConfigured}
+            />
+            <SettingRow
+              label="Shopify Storefront API"
+              value={
+                settings.shopifyConfigured
+                  ? `${settings.shopifyStoreDomain ?? "Connected"} (${settings.shopifyApiVersion ?? "default"})`
+                  : "Not connected"
+              }
+              ok={settings.shopifyConfigured}
+            />
+            <SettingRow
+              label="Stripe API"
+              value={settings.stripeConfigured ? "Connected" : "Not connected"}
+              ok={settings.stripeConfigured}
+            />
+            <SettingRow
+              label="Stripe webhook secret"
+              value={settings.stripeWebhookConfigured ? "Configured" : "Not configured"}
+              ok={settings.stripeWebhookConfigured}
+            />
+            <SettingRow
+              label="Focus6 stock system"
+              value={
+                settings.focus6Configured ? (settings.focus6Url ?? "Connected") : "Not connected"
+              }
+              ok={settings.focus6Configured}
+            />
+            <SettingRow
+              label="Resend transactional email"
+              value={
+                settings.emailConfigured
+                  ? `${settings.emailFrom ?? "Sender set"} (${settings.emailProvider})`
+                  : "Not configured — emails stay queued in the outbox"
+              }
+              ok={settings.emailConfigured}
+            />
+            <SettingRow label="Email reply-to" value={settings.emailReplyTo ?? "Not set"} />
+            <SettingRow
+              label="Email outbox"
+              value={`${settings.emailsQueued} queued · ${settings.emailsFailed} failed · ${settings.emailsSent} sent`}
+              ok={settings.emailsFailed === 0}
+            />
           </dl>
         </Panel>
       )}
@@ -93,7 +144,15 @@ function AdminSettingsPage() {
                   <td className={tdClass}>{flag.ip ?? "—"}</td>
                   <td className={tdClass}>{flag.score}</td>
                   <td className={tdClass}>
-                    <StatusPill status={flag.decision === "block" ? "rejected" : flag.decision === "review" ? "pending" : "approved"} />
+                    <StatusPill
+                      status={
+                        flag.decision === "block"
+                          ? "rejected"
+                          : flag.decision === "review"
+                            ? "pending"
+                            : "approved"
+                      }
+                    />
                     <span className="ml-2 text-xs">{flag.decision}</span>
                   </td>
                   <td className={tdClass}>
@@ -104,7 +163,9 @@ function AdminSettingsPage() {
             </tbody>
           </table>
           {flags.length === 0 && (
-            <p className="py-4 text-sm text-muted-foreground">No fraud screening events recorded.</p>
+            <p className="py-4 text-sm text-muted-foreground">
+              No fraud screening events recorded.
+            </p>
           )}
         </div>
       </Panel>
@@ -129,7 +190,9 @@ function AdminSettingsPage() {
                   <td className={tdClass}>{entry.action}</td>
                   <td className={tdClass}>
                     {entry.entity}
-                    {entry.entityId ? <span className="text-xs text-muted-foreground"> · {entry.entityId}</span> : null}
+                    {entry.entityId ? (
+                      <span className="text-xs text-muted-foreground"> · {entry.entityId}</span>
+                    ) : null}
                   </td>
                   <td className={tdClass}>
                     <span className="text-xs text-muted-foreground">{entry.details ?? "—"}</span>

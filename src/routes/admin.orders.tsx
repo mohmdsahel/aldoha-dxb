@@ -1,8 +1,10 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { getAdminOrders, setAdminOrderStatus } from "@/lib/admin";
+import { getAdminInvoices, getAdminOrders, setAdminOrderStatus } from "@/lib/admin";
+import type { DocumentSummary } from "@/lib/invoicing";
 import type { Order } from "@/lib/orders.server";
+import { orderTotalAmount } from "@/lib/pricing";
 import {
   AdminError,
   Panel,
@@ -33,6 +35,7 @@ const STATUSES = [
 
 function AdminOrders() {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [documents, setDocuments] = useState<DocumentSummary[]>([]);
   const [status, setStatus] = useState("");
   const [email, setEmail] = useState("");
   const [error, setError] = useState("");
@@ -40,10 +43,14 @@ function AdminOrders() {
 
   const load = useCallback(async () => {
     try {
-      const result = await getAdminOrders({
-        data: { status: status || undefined, email: email || undefined },
-      });
+      const [result, docs] = await Promise.all([
+        getAdminOrders({
+          data: { status: status || undefined, email: email || undefined },
+        }),
+        getAdminInvoices(),
+      ]);
       setOrders(result);
+      setDocuments([...docs.invoices, ...docs.creditNotes]);
       setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load orders.");
@@ -135,7 +142,8 @@ function AdminOrders() {
             </thead>
             <tbody>
               {orders.map((order) => {
-                const total = Math.max(0, order.subtotal - order.discount);
+                const total = orderTotalAmount(order);
+                const orderDocs = documents.filter((doc) => doc.orderId === order.id);
                 return (
                   <tr key={order.id}>
                     <td className={tdClass}>
@@ -176,7 +184,34 @@ function AdminOrders() {
                       {formatAed(total)}
                       {order.discount > 0 && (
                         <span className="block text-xs text-muted-foreground">
-                          −{formatAed(order.discount)}
+                          Discount −{formatAed(order.discount)}
+                        </span>
+                      )}
+                      {order.shippingAmount > 0 && (
+                        <span className="block text-xs text-muted-foreground">
+                          Delivery {formatAed(order.shippingAmount)}
+                          {order.shippingName ? ` · ${order.shippingName}` : ""}
+                        </span>
+                      )}
+                      {order.taxAmount > 0 && (
+                        <span className="block text-xs text-muted-foreground">
+                          VAT {formatAed(order.taxAmount)} (
+                          {Number((order.taxRateBp / 100).toFixed(2))}%{" "}
+                          {order.taxInclusive ? "incl." : "excl."})
+                        </span>
+                      )}
+                      {orderDocs.length > 0 && (
+                        <span className="mt-1 flex flex-col gap-0.5">
+                          {orderDocs.map((doc) => (
+                            <Link
+                              key={doc.id}
+                              to="/admin/documents/$documentId"
+                              params={{ documentId: doc.id }}
+                              className="text-xs font-semibold text-primary hover:underline"
+                            >
+                              {doc.kind === "credit-note" ? "Credit note" : "Invoice"} {doc.number}
+                            </Link>
+                          ))}
                         </span>
                       )}
                     </td>
@@ -192,7 +227,7 @@ function AdminOrders() {
                             Mark fulfilled
                           </button>
                         )}
-                        {(order.status === "paid" || order.status === "pending") && (
+                        {order.status === "pending" && (
                           <button
                             type="button"
                             disabled={busy}
@@ -201,6 +236,23 @@ function AdminOrders() {
                           >
                             Cancel order
                           </button>
+                        )}
+                        {["paid", "fulfilled", "partially_refunded"].includes(order.status) && (
+                          <>
+                            <Link
+                              to="/admin/shipments"
+                              className="border border-border px-2 py-1 text-center text-xs font-semibold uppercase tracking-wider hover:border-primary"
+                            >
+                              Fulfill / ship
+                            </Link>
+                            <Link
+                              to="/admin/packing-slips/$orderId"
+                              params={{ orderId: order.id }}
+                              className="border border-border px-2 py-1 text-center text-xs font-semibold uppercase tracking-wider hover:border-primary"
+                            >
+                              Packing slip
+                            </Link>
+                          </>
                         )}
                         {order.status === "fulfilled" && (
                           <button
@@ -212,6 +264,13 @@ function AdminOrders() {
                             Reopen as paid
                           </button>
                         )}
+                        <Link
+                          to="/admin/packing-slips/$orderId"
+                          params={{ orderId: order.id }}
+                          className="text-center text-xs font-semibold text-primary hover:underline"
+                        >
+                          View packing slip
+                        </Link>
                       </div>
                     </td>
                   </tr>

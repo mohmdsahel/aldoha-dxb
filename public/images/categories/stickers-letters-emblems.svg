@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600" role="img" aria-labelledby="title">
+  <title>Stickers, letters and emblems</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#071a33"/>
+      <stop offset="1" stop-color="#102a4c"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity=".05"/>
+    </pattern>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <rect width="800" height="600" fill="url(#grid)"/>
+  <circle cx="650" cy="460" r="230" fill="#fb923c" opacity=".12"/>
+  <circle cx="140" cy="110" r="170" fill="#fb923c" opacity=".07"/>
+  <g transform="rotate(-8 400 300)">
+    <rect x="190" y="160" width="420" height="280" rx="34" fill="none" stroke="#f8fafc" stroke-width="12"/>
+    <path d="M245 340 L335 240 L405 305 L470 228 L560 340" fill="none" stroke="#fb923c" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M245 382 H420" fill="none" stroke="#f8fafc" stroke-width="12" stroke-linecap="round" opacity=".65"/>
+    <circle cx="540" cy="380" r="20" fill="#fb923c"/>
+  </g>
+  <path d="M596 178 Q636 196 634 242 Q632 278 596 294 Q560 278 558 242 Q556 196 596 178 Z" fill="none" stroke="#f8fafc" stroke-width="11" stroke-linejoin="round"/>
+  <path d="M580 238 L592 250 L616 222" fill="none" stroke="#fb923c" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

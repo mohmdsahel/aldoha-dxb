@@ -244,8 +244,8 @@ function AdminOffers() {
         <p className="eyebrow">Marketing</p>
         <h1 className="mt-1 text-3xl font-semibold text-navy">Promotions & offers</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Configure discount codes, automatic offers, bundles, tiered pricing, flash sales and
-          loyalty redemption. Offers are evaluated server-side at checkout.
+          Configure discount codes, automatic offers, bundles, tiered pricing and flash sales.
+          Offers are evaluated server-side at checkout.
         </p>
       </div>
 

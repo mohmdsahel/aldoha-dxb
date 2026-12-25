@@ -8,7 +8,14 @@ import { loginAccount } from "@/lib/auth";
 export const Route = createFileRoute("/login")({
   validateSearch: (search: Record<string, unknown>): { redirect?: string } => {
     const raw = search["redirect"];
-    const safe = typeof raw === "string" && raw.startsWith("/") && !raw.startsWith("//") ? raw : undefined;
+    const safe =
+      typeof raw === "string" &&
+      raw.startsWith("/") &&
+      !raw.startsWith("//") &&
+      !raw.includes("\\") &&
+      !/[\u0000-\u001f\u007f]/.test(raw)
+        ? raw
+        : undefined;
     return safe ? { redirect: safe } : {};
   },
   head: () => ({
@@ -26,13 +33,17 @@ function Login() {
   const [password, setPassword] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const submit = async (event: FormEvent) => {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const submittedEmail = String(form.get("email") ?? "").trim() || email;
+    const submittedPassword = String(form.get("password") ?? "") || password;
     setSubmitting(true);
     try {
-      const user = await loginAccount({ data: { email, password } });
-      const target =
-        search.redirect ?? (user.role === "customer" ? "/account" : "/admin");
+      const user = await loginAccount({
+        data: { email: submittedEmail, password: submittedPassword },
+      });
+      const target = search.redirect ?? (user.role === "customer" ? "/account" : "/admin");
       window.location.assign(target);
     } catch (error) {
       toast.error("Could not sign in", {
@@ -59,6 +70,7 @@ function Login() {
               </span>
               <input
                 required
+                name="email"
                 type="email"
                 autoComplete="email"
                 className={field}
@@ -72,15 +84,25 @@ function Login() {
               </span>
               <input
                 required
+                name="password"
                 type="password"
                 autoComplete="current-password"
                 className={field}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
+              <span className="mt-2 block text-right text-xs">
+                <Link to="/forgot-password" className="font-medium text-primary hover:underline">
+                  Forgot password?
+                </Link>
+              </span>
             </label>
           </div>
-          <button type="submit" disabled={submitting} className="btn-brand mt-6 w-full justify-center">
+          <button
+            type="submit"
+            disabled={submitting}
+            className="btn-brand mt-6 w-full justify-center"
+          >
             <Lock size={14} /> {submitting ? "Signing in…" : "Sign in"}
           </button>
           <p className="mt-4 text-sm text-muted-foreground">

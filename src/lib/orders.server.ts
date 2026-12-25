@@ -1,5 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { closeDatabase, getDb, nowIso, openDb, transaction } from "./db.server";
+import {
+  commitOrderReservations,
+  expireReservationsInTransaction,
+  releaseReservationsForOrder,
+  reserveOrderStock,
+  RESERVATION_TTL_MINUTES,
+} from "./inventory.server";
+import { ensureInvoiceForOrderInTransaction } from "./invoices.server";
+import { recordOrderEvent } from "./order-events.server";
+import {
+  enqueueOrderCancelledInTransaction,
+  enqueueOrderConfirmationInTransaction,
+} from "./notifications.server";
+import { orderTotalAmount, type OrderTotalShape } from "./pricing";
+import type { AppliedPromotion } from "./promotions";
 
 export { closeDatabase };
 
@@ -19,6 +34,7 @@ export type OrderCustomer = {
   address: string;
   city: string;
   country: string;
+  emirate?: string | undefined;
   notes: string;
 };
 
@@ -39,14 +55,22 @@ export type Order = {
   createdAt: string;
   updatedAt: string;
   status: OrderStatus;
-  paymentMode: "stripe" | "demo";
+  paymentMode: "stripe";
   paymentRef: string | null;
   paymentIntentId: string | null;
   currency: string;
   subtotal: number; // minor unit (fils), before discount
   discount: number; // minor unit (fils)
+  shippingRateId: string | null;
+  shippingName: string | null;
+  shippingAmount: number;
+  taxRateBp: number;
+  taxAmount: number;
+  taxInclusive: boolean;
+  taxableAmount: number;
   promoCode: string | null;
   promoName: string | null;
+  appliedPromotions: AppliedPromotion[];
   userId: string | null;
   ip: string | null;
   customer: OrderCustomer;
@@ -60,8 +84,16 @@ export type NewOrderInput = {
   currency: string;
   paymentMode: Order["paymentMode"];
   discount?: number | undefined;
+  shippingRateId?: string | null | undefined;
+  shippingName?: string | null | undefined;
+  shippingAmount?: number | undefined;
+  taxRateBp?: number | undefined;
+  taxAmount?: number | undefined;
+  taxInclusive?: boolean | undefined;
+  taxableAmount?: number | undefined;
   promoCode?: string | null | undefined;
   promoName?: string | null | undefined;
+  appliedPromotions?: AppliedPromotion[] | undefined;
   userId?: string | null | undefined;
   ip?: string | null | undefined;
 };
@@ -75,8 +107,7 @@ export type OrderStatusView = {
 
 type Row = Record<string, unknown>;
 
-export const orderTotal = (order: Pick<Order, "subtotal" | "discount">) =>
-  Math.max(0, order.subtotal - order.discount);
+export const orderTotal = (order: OrderTotalShape) => orderTotalAmount(order);
 
 // Human-readable, sortable reference: AD-20261215-4F7K2A
 const buildReference = () => {
@@ -98,8 +129,16 @@ const rowToOrder = (row: Row): Order => {
     currency: string;
     subtotal: number;
     discount: number | null;
+    shipping_rate_id: string | null;
+    shipping_name: string | null;
+    shipping_amount: number | null;
+    tax_rate_bp: number | null;
+    tax_amount: number | null;
+    tax_inclusive: number | null;
+    taxable_amount: number | null;
     promo_code: string | null;
     promo_name: string | null;
+    applied_promotions: string | null;
     user_id: string | null;
     ip: string | null;
     customer: string;
@@ -111,14 +150,29 @@ const rowToOrder = (row: Row): Order => {
     createdAt: typed.created_at,
     updatedAt: typed.updated_at || typed.created_at,
     status: typed.status as OrderStatus,
-    paymentMode: typed.payment_mode as Order["paymentMode"],
+    paymentMode: "stripe",
     paymentRef: typed.payment_ref,
     paymentIntentId: typed.payment_intent,
     currency: typed.currency,
     subtotal: Number(typed.subtotal),
     discount: Number(typed.discount ?? 0),
+    shippingRateId: typed.shipping_rate_id,
+    shippingName: typed.shipping_name,
+    shippingAmount: Number(typed.shipping_amount ?? 0),
+    taxRateBp: Number(typed.tax_rate_bp ?? 0),
+    taxAmount: Number(typed.tax_amount ?? 0),
+    taxInclusive: Boolean(Number(typed.tax_inclusive ?? 0)),
+    taxableAmount: Number(typed.taxable_amount ?? 0),
     promoCode: typed.promo_code,
     promoName: typed.promo_name,
+    appliedPromotions: (() => {
+      try {
+        const parsed = JSON.parse(typed.applied_promotions || "[]") as unknown;
+        return Array.isArray(parsed) ? (parsed as AppliedPromotion[]) : [];
+      } catch {
+        return [];
+      }
+    })(),
     userId: typed.user_id,
     ip: typed.ip,
     customer: JSON.parse(typed.customer) as OrderCustomer,
@@ -158,8 +212,16 @@ export const createOrder = (input: NewOrderInput): Order => {
     currency: input.currency,
     paymentMode: input.paymentMode,
     discount: input.discount ?? 0,
+    shippingRateId: input.shippingRateId ?? null,
+    shippingName: input.shippingName ?? null,
+    shippingAmount: Math.max(0, Math.round(input.shippingAmount ?? 0)),
+    taxRateBp: Math.max(0, Math.round(input.taxRateBp ?? 0)),
+    taxAmount: Math.max(0, Math.round(input.taxAmount ?? 0)),
+    taxInclusive: Boolean(input.taxInclusive),
+    taxableAmount: Math.max(0, Math.round(input.taxableAmount ?? 0)),
     promoCode: input.promoCode ?? null,
     promoName: input.promoName ?? null,
+    appliedPromotions: input.appliedPromotions ?? [],
     userId: input.userId ?? null,
     ip: input.ip ?? null,
     id: randomUUID(),
@@ -173,8 +235,8 @@ export const createOrder = (input: NewOrderInput): Order => {
 
   db.prepare(
     `INSERT INTO orders
-      (id, reference, created_at, updated_at, status, payment_mode, payment_ref, payment_intent, currency, subtotal, discount, promo_code, promo_name, user_id, ip, customer, lines)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      (id, reference, created_at, updated_at, status, payment_mode, payment_ref, payment_intent, currency, subtotal, discount, shipping_rate_id, shipping_name, shipping_amount, tax_rate_bp, tax_amount, tax_inclusive, taxable_amount, promo_code, promo_name, applied_promotions, user_id, ip, customer, lines)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     order.id,
     order.reference,
@@ -187,8 +249,16 @@ export const createOrder = (input: NewOrderInput): Order => {
     order.currency,
     order.subtotal,
     order.discount,
+    order.shippingRateId,
+    order.shippingName,
+    order.shippingAmount,
+    order.taxRateBp,
+    order.taxAmount,
+    order.taxInclusive ? 1 : 0,
+    order.taxableAmount,
     order.promoCode,
     order.promoName,
+    JSON.stringify(order.appliedPromotions),
     order.userId,
     order.ip,
     JSON.stringify(order.customer),
@@ -205,11 +275,45 @@ export const createOrder = (input: NewOrderInput): Order => {
       total: orderTotal(order),
       subtotal: order.subtotal,
       discount: order.discount,
+      shippingAmount: order.shippingAmount,
+      taxAmount: order.taxAmount,
+      taxInclusive: order.taxInclusive,
       currency: order.currency,
     },
   });
 
+  recordOrderEvent(
+    {
+      orderId: order.id,
+      type: "order_created",
+      title: "Order placed",
+      description: `We received order ${order.reference} and are awaiting payment confirmation.`,
+      actor: order.userId ? `user:${order.userId}` : "system",
+      createdAt: order.createdAt,
+    },
+    db,
+  );
+
   return order;
+};
+
+export const createOrderWithReservation = (
+  input: NewOrderInput,
+  options?: { now?: Date | undefined; ttlMinutes?: number | undefined },
+): Order => {
+  const db = openDb();
+  const now = options?.now ?? new Date();
+  return transaction(db, () => {
+    expireReservationsInTransaction(db, now);
+    const order = createOrder(input);
+    reserveOrderStock(db, {
+      orderId: order.id,
+      lines: order.lines,
+      now,
+      ttlMinutes: options?.ttlMinutes ?? RESERVATION_TTL_MINUTES,
+    });
+    return order;
+  });
 };
 
 export const getOrder = (id: string): Order | null => {
@@ -218,9 +322,8 @@ export const getOrder = (id: string): Order | null => {
 };
 
 export const getOrderByReference = (reference: string): Order | null => {
-  const row = openDb()
-    .prepare("SELECT * FROM orders WHERE reference = ?")
-    .get(reference) as Row | undefined;
+  const row = openDb().prepare("SELECT * FROM orders WHERE reference = ?").get(reference) as
+    Row | undefined;
   return row ? rowToOrder(row) : null;
 };
 
@@ -237,21 +340,118 @@ export const setOrderPaymentRef = (id: string, paymentRef: string): void => {
     .run(paymentRef, nowIso(), id);
 };
 
-export const setOrderStatus = (id: string, status: OrderStatus, reason?: string): Order | null => {
+export const setOrderStatus = (
+  id: string,
+  status: OrderStatus,
+  reason?: string,
+  options?: {
+    actor?: string | undefined;
+    details?: Record<string, unknown> | undefined;
+    now?: Date | undefined;
+  },
+): Order | null => {
   const db = openDb();
-  db.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?").run(
-    status,
-    nowIso(),
-    id,
-  );
-  recordAudit({
-    actor: "system",
-    action: `order.status.${status}`,
-    entity: "order",
-    entityId: id,
-    details: reason ? { reason } : {},
+  return transaction(db, () => {
+    const current = getOrder(id);
+    if (!current) return null;
+    const now = options?.now ?? new Date();
+    const timestamp = now.toISOString();
+    db.prepare(
+      `UPDATE orders
+       SET status = ?,
+           fulfilled_by_shipments = CASE
+             WHEN ? = 'fulfilled' AND status = 'fulfilled' THEN fulfilled_by_shipments
+             ELSE 0
+           END,
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(status, status, timestamp, id);
+    if (status === "failed" || status === "expired" || status === "cancelled") {
+      releaseReservationsForOrder(db, {
+        orderId: id,
+        status: status === "expired" ? "expired" : "released",
+        now,
+        actor: options?.actor ?? "system",
+      });
+    }
+    recordAudit({
+      actor: options?.actor ?? "system",
+      action: `order.status.${status}`,
+      entity: "order",
+      entityId: id,
+      details: {
+        ...(reason ? { reason } : {}),
+        ...(options?.details ?? {}),
+      },
+    });
+    const eventCopy: Record<OrderStatus, { title: string; description: string }> = {
+      pending: { title: "Order pending", description: "The order is awaiting payment." },
+      paid: {
+        title: "Order reopened",
+        description: "The order was reopened for fulfillment.",
+      },
+      failed: {
+        title: "Payment failed",
+        description: "The payment attempt was unsuccessful.",
+      },
+      expired: {
+        title: "Order expired",
+        description: "The checkout session expired before payment was completed.",
+      },
+      cancelled: {
+        title: "Order cancelled",
+        description: reason?.trim() ? `Reason: ${reason.trim()}` : "The order was cancelled.",
+      },
+      fulfilled: {
+        title: "Order fulfilled",
+        description: "The order was marked as fulfilled.",
+      },
+      refunded: { title: "Order refunded", description: "The order was fully refunded." },
+      partially_refunded: {
+        title: "Partial refund issued",
+        description: "A partial refund was issued for this order.",
+      },
+      disputed: {
+        title: "Payment disputed",
+        description: "A payment dispute was opened for this order.",
+      },
+    };
+    const copy = eventCopy[status];
+    recordOrderEvent(
+      {
+        orderId: id,
+        type: `status_${status}`,
+        title: copy.title,
+        description: copy.description,
+        metadata: {
+          from: current.status,
+          to: status,
+          ...(reason ? { reason } : {}),
+          ...(options?.details ?? {}),
+        },
+        actor: options?.actor ?? "system",
+        createdAt: timestamp,
+      },
+      db,
+    );
+    const updated = getOrder(id);
+    if (
+      updated &&
+      status === "cancelled" &&
+      ["paid", "fulfilled", "partially_refunded"].includes(current.status)
+    ) {
+      enqueueOrderCancelledInTransaction(
+        db,
+        updated,
+        {
+          reason: reason?.trim() || "Order cancelled",
+          restocked: false,
+        },
+        { now },
+      );
+    }
+    return updated;
   });
-  return getOrder(id);
 };
 
 export const listOrders = (options?: {
@@ -271,7 +471,9 @@ export const listOrders = (options?: {
     params.push(options.email.toLowerCase());
   }
   if (options?.userId) {
-    where.push("(user_id = ? OR LOWER(json_extract(customer, '$.email')) = (SELECT email FROM users WHERE id = ?))");
+    where.push(
+      "(user_id = ? OR LOWER(json_extract(customer, '$.email')) = (SELECT email FROM users WHERE id = ?))",
+    );
     params.push(options.userId, options.userId);
   }
   const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
@@ -302,12 +504,15 @@ export const countRecentOrdersByIp = (ip: string, sinceIso: string): number => {
 };
 
 /**
- * Transitions a pending order to paid exactly once and records the payment in
- * the ledger. Safe to call repeatedly from webhook retries and reconciliation.
+ * Transitions an order to paid exactly once and records the payment, stock
+ * movement and promotion redemptions in one transaction.
+ * Safe to call repeatedly from webhook retries and reconciliation. A late
+ * payment for an expired/failed/cancelled order revives it as paid because the
+ * customer has been charged.
  */
 export const markOrderPaid = (input: {
   orderId: string;
-  provider: "stripe" | "demo";
+  provider: "stripe";
   providerRef: string;
   paymentIntentId?: string | null;
   amount?: number;
@@ -318,28 +523,57 @@ export const markOrderPaid = (input: {
     const order = getOrder(input.orderId);
     if (!order) return null;
 
+    if (input.currency && input.currency.toUpperCase() !== order.currency.toUpperCase()) {
+      throw new Error("Paid currency does not match the order currency");
+    }
     const expected = orderTotal(order);
     const amount = input.amount ?? expected;
-    const currency = (input.currency ?? order.currency).toUpperCase();
     if (amount < expected) {
       throw new Error("Paid amount is lower than the order total");
     }
+    const currency = order.currency.toUpperCase();
 
     const existingPayment = db
-      .prepare("SELECT id FROM payments WHERE provider_ref = ?")
-      .get(input.providerRef) as { id: string } | undefined;
-
-    if (order.status === "paid" || existingPayment) {
+      .prepare("SELECT id, order_id FROM payments WHERE provider_ref = ?")
+      .get(input.providerRef) as { id: string; order_id: string } | undefined;
+    if (existingPayment) {
+      if (existingPayment.order_id !== order.id) {
+        throw new Error("Payment reference is already recorded against another order");
+      }
+      ensureInvoiceForOrderInTransaction(db, order, {
+        actor: "payment-webhook",
+        paymentReference: input.providerRef,
+      });
       return order;
     }
-    if (order.status !== "pending") {
+
+    const alreadySettled: OrderStatus[] = [
+      "paid",
+      "fulfilled",
+      "partially_refunded",
+      "refunded",
+      "disputed",
+    ];
+    if (alreadySettled.includes(order.status)) {
+      ensureInvoiceForOrderInTransaction(db, order, {
+        actor: "system",
+        paymentReference: input.providerRef,
+      });
+      return order;
+    }
+    if (!["pending", "failed", "expired", "cancelled"].includes(order.status)) {
       return order;
     }
 
     const timestamp = nowIso();
     db.prepare(
-      "UPDATE orders SET status = 'paid', payment_intent = COALESCE(?, payment_intent), updated_at = ? WHERE id = ?",
-    ).run(input.paymentIntentId ?? null, timestamp, order.id);
+      `UPDATE orders
+       SET status = 'paid',
+           payment_ref = COALESCE(payment_ref, ?),
+           payment_intent = COALESCE(?, payment_intent),
+           updated_at = ?
+       WHERE id = ?`,
+    ).run(input.providerRef, input.paymentIntentId ?? null, timestamp, order.id);
 
     db.prepare(
       `INSERT INTO payments (id, order_id, provider, provider_ref, amount, currency, status, created_at)
@@ -355,30 +589,31 @@ export const markOrderPaid = (input: {
       timestamp,
     );
 
-    const insertInventory = db.prepare(
-      `INSERT INTO inventory_logs (id, product_id, sku, delta, reason, order_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    commitOrderReservations(db, order, {
+      actor: "payment-webhook",
+      now: new Date(timestamp),
+    });
+
+    const insertRedemption = db.prepare(
+      `INSERT INTO promotion_redemptions (id, promotion_id, order_id, customer_email, discount, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
     );
-    for (const line of order.lines) {
-      insertInventory.run(
+    const promotionExists = db.prepare("SELECT 1 AS found FROM promotions WHERE id = ?");
+    for (const applied of order.appliedPromotions) {
+      if (!promotionExists.get(applied.promotionId)) {
+        console.warn(
+          `Promotion ${applied.promotionId} was deleted before order ${order.id} was paid; skipping redemption record`,
+        );
+        continue;
+      }
+      insertRedemption.run(
         randomUUID(),
-        line.productId,
-        line.sku,
-        -line.quantity,
-        "sale",
+        applied.promotionId,
         order.id,
+        order.customer.email.toLowerCase(),
+        applied.amount,
         timestamp,
       );
-    }
-
-    if (order.userId) {
-      const points = Math.floor(expected / 100);
-      if (points > 0) {
-        db.prepare(
-          `INSERT INTO loyalty_ledger (id, user_id, order_id, delta, reason, created_at)
-           VALUES (?, ?, ?, ?, 'order_earned', ?)`,
-        ).run(randomUUID(), order.userId, order.id, points, timestamp);
-      }
     }
 
     recordAudit({
@@ -391,10 +626,38 @@ export const markOrderPaid = (input: {
         providerRef: input.providerRef,
         amount,
         currency,
+        shippingAmount: order.shippingAmount,
+        taxAmount: order.taxAmount,
+        taxInclusive: order.taxInclusive,
       },
     });
 
-    return getOrder(order.id);
+    ensureInvoiceForOrderInTransaction(db, order, {
+      actor: "payment-webhook",
+      paymentReference: input.providerRef,
+    });
+
+    recordOrderEvent(
+      {
+        orderId: order.id,
+        type: "payment_received",
+        title: "Payment confirmed",
+        description: "Payment was received and the order is being prepared.",
+        metadata: {
+          provider: input.provider,
+          providerRef: input.providerRef,
+          amount,
+          currency,
+        },
+        actor: "payment-webhook",
+        createdAt: timestamp,
+      },
+      db,
+    );
+
+    const paidOrder = getOrder(order.id)!;
+    enqueueOrderConfirmationInTransaction(db, paidOrder, { now: new Date(timestamp) });
+    return paidOrder;
   });
 };
 

@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { getAdminDashboard } from "@/lib/admin";
 import type { DashboardStats } from "@/lib/admin.server";
+import { orderTotalAmount } from "@/lib/pricing";
 import {
   AdminError,
   Panel,
@@ -32,7 +33,8 @@ function AdminDashboard() {
   if (!stats) return <p className="text-sm text-muted-foreground">Loading dashboard…</p>;
 
   const cards: Array<[string, string]> = [
-    ["Revenue (settled)", formatAed(stats.revenue)],
+    ["Net revenue (settled)", formatAed(stats.revenue)],
+    ["VAT collected", formatAed(stats.taxCollected)],
     ["Paid orders", String(stats.ordersPaid)],
     ["Pending payment", String(stats.ordersPending)],
     ["Refunded", formatAed(stats.refunded)],
@@ -64,12 +66,12 @@ function AdminDashboard() {
       <Panel title="Integration status">
         <ul className="grid gap-3 text-sm sm:grid-cols-3">
           <li className="flex items-center justify-between border border-border px-4 py-3">
-            <span>Stripe payments</span>
-            <StatusPill status={stats.stripeConfigured ? "active" : "pending"} />
+            <span>Shopify backend</span>
+            <StatusPill status={stats.shopifyConfigured ? "active" : "pending"} />
           </li>
           <li className="flex items-center justify-between border border-border px-4 py-3">
-            <span>Demo payment mode</span>
-            <StatusPill status={stats.demoPaymentsEnabled ? "review" : "active"} />
+            <span>Stripe payments</span>
+            <StatusPill status={stats.stripeConfigured ? "active" : "pending"} />
           </li>
           <li className="flex items-center justify-between border border-border px-4 py-3">
             <span>Focus6 live stock</span>
@@ -105,7 +107,7 @@ function AdminDashboard() {
                     <StatusPill status={order.status} />
                   </td>
                   <td className={tdClass}>
-                    {formatAed(Math.max(0, order.subtotal - order.discount))}
+                    {formatAed(orderTotalAmount(order))}
                   </td>
                 </tr>
               ))}

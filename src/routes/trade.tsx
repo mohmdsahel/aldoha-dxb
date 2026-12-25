@@ -38,7 +38,7 @@ export const Route = createFileRoute("/trade")({
       {
         property: "og:description",
         content:
-          "Bulk and mixed-SKU accessory supply from Dubai — trade pricing, vehicle-specific sourcing and UAE-wide distribution.",
+          "Bulk and mixed-range accessory supply from Dubai — trade pricing, vehicle-specific sourcing and UAE-wide distribution.",
       },
     ],
   }),

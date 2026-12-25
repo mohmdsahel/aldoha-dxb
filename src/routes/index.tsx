@@ -33,10 +33,12 @@ import {
   shopFaqs,
   vehicleMakes,
 } from "@/lib/site-data";
-import { featuredProducts, formatPrice, shopCategories } from "@/lib/shop-data";
+import { formatPrice } from "@/lib/catalog-meta";
+import { getHomeData } from "@/lib/catalog";
 import { motion, useReducedMotion } from "framer-motion";
 
 export const Route = createFileRoute("/")({
+  loader: async () => await getHomeData(),
   head: () => ({
     meta: [
       { property: "og:type", content: "website" },
@@ -84,10 +86,12 @@ const advantage = [
 ];
 
 function Index() {
+  const { featured, categories } = Route.useLoaderData();
+  const featuredProducts = featured.slice(0, 4);
   const reduced = useReducedMotion();
   return (
     <SiteLayout>
-      <HeroCarousel />
+      <HeroCarousel products={featuredProducts} />
 
       <section className="bg-primary text-primary-foreground">
         <div className="container-site grid grid-cols-2 md:grid-cols-4">
@@ -160,7 +164,7 @@ function Index() {
             <div>
               <p className="eyebrow">02 / Shop the range</p>
               <h2 className="mt-4 text-5xl font-semibold text-navy md:text-6xl">
-                Four aisles. <span className="text-primary">One order.</span>
+                Every upgrade. <span className="text-primary">One order.</span>
               </h2>
             </div>
             <p className="max-w-md text-muted-foreground">
@@ -169,7 +173,7 @@ function Index() {
             </p>
           </div>
           <div className="mt-12 grid gap-px border border-border bg-border sm:grid-cols-2 lg:grid-cols-4">
-            {shopCategories.map((category, i) => (
+            {categories.map((category, i) => (
               <SpotlightCard key={category.slug} className="group bg-background">
                 <Link
                   to="/products"
@@ -195,7 +199,7 @@ function Index() {
                       {category.blurb}
                     </span>
                     <span className="mt-5 flex items-center justify-between text-xs font-semibold uppercase tracking-[0.12em] text-muted-foreground">
-                      {category.count} products
+                      {category.count.toLocaleString("en-AE")} products
                       <ArrowUpRight
                         size={14}
                         className="text-primary transition-transform duration-300 group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
@@ -234,7 +238,7 @@ function Index() {
               key={product.id}
               className="card-lift group flex flex-col border border-border bg-background"
             >
-              <Link to="/products" className="flex h-full flex-col">
+              <Link to="/products" search={{ q: product.name }} className="flex h-full flex-col">
                 <span className="relative block aspect-[4/3] overflow-hidden bg-secondary">
                   <img
                     src={product.image}
@@ -248,9 +252,12 @@ function Index() {
                 </span>
                 <span className="flex flex-1 flex-col p-5">
                   <span className="text-[0.65rem] uppercase tracking-[0.12em] text-muted-foreground">
-                    {product.sku}
+                    {product.inStock ? "In stock" : "Sold out"}
                   </span>
-                  <span className="mt-1 font-display text-xl font-semibold uppercase text-navy">
+                  <span
+                    title={product.name}
+                    className="mt-1 line-clamp-2 font-display text-xl font-semibold uppercase text-navy"
+                  >
                     {product.name}
                   </span>
                   <span className="mt-auto pt-4 font-display text-2xl font-semibold text-primary">

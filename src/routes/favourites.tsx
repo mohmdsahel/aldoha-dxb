@@ -1,12 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
+import { useEffect, useState } from "react";
 import { ArrowRight, Heart, ShoppingCart, Star, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { FavouriteButton } from "@/components/site/FavouriteButton";
 import { PageHeader, SiteLayout } from "@/components/site/SiteLayout";
 import { SpotlightCard } from "@/components/react-bits/SpotlightCard";
 import { useCart } from "@/lib/cart";
+import { getPublicProductsByIds } from "@/lib/catalog";
+import { formatPrice, type Product } from "@/lib/catalog-meta";
 import { useFavourites } from "@/lib/favourites";
-import { formatPrice, shopProducts } from "@/lib/shop-data";
 import { pageBanners } from "@/lib/site-data";
 
 export const Route = createFileRoute("/favourites")({
@@ -30,17 +32,41 @@ export const Route = createFileRoute("/favourites")({
 function Favourites() {
   const { ids, clear, ready } = useFavourites();
   const { addItem } = useCart();
+  const [saved, setSaved] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(false);
 
-  // Keep the order the customer saved in, and ignore ids no longer in the range.
-  const saved = ids
-    .map((id) => shopProducts.find((product) => product.id === id))
-    .filter((product) => product !== undefined);
+  useEffect(() => {
+    if (!ready) return;
+    if (ids.length === 0) {
+      setSaved([]);
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
+    getPublicProductsByIds({ data: { ids: ids.slice(0, 100) } })
+      .then((products) => {
+        if (!active) return;
+        setSaved(products);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSaved([]);
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ids, ready]);
+
+  const busy = !ready || loading;
 
   return (
     <SiteLayout>
       <PageHeader
         eyebrow="Favourites / 07"
-        title={ready && saved.length === 0 ? "Nothing saved yet." : "Your shortlist."}
+        title={ready && !loading && ids.length === 0 ? "Nothing saved yet." : "Your shortlist."}
         image={pageBanners.products}
         imageAlt="Automotive lighting and 4x4 accessories on a workshop bench"
       >
@@ -48,7 +74,7 @@ function Favourites() {
         add to a cart whenever you are.
       </PageHeader>
 
-      {!ready ? (
+      {busy ? (
         <section className="container-site py-20">
           <p className="text-sm uppercase tracking-[0.12em] text-muted-foreground">
             Loading your favourites…
@@ -99,6 +125,11 @@ function Favourites() {
                   <span className="absolute left-3 top-3 bg-navy/90 px-2 py-1 text-[0.6rem] font-semibold uppercase tracking-[0.12em] text-navy-foreground">
                     {product.category}
                   </span>
+                  {!product.inStock && (
+                    <span className="absolute bottom-3 left-3 bg-primary px-2.5 py-1 text-[0.6rem] font-semibold uppercase tracking-[0.12em] text-primary-foreground">
+                      Sold out
+                    </span>
+                  )}
                   <FavouriteButton
                     id={product.id}
                     name={product.name}
@@ -108,44 +139,71 @@ function Favourites() {
 
                 <div className="flex flex-1 flex-col p-5">
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <Star size={13} className="fill-primary text-primary" />
-                    <span className="font-semibold text-foreground">{product.rating}</span>
-                    <span>· {product.reviews} reviews</span>
-                    <span className="ml-auto text-[0.65rem] uppercase tracking-[0.12em]">
-                      {product.sku}
+                    {product.reviews > 0 && (
+                      <>
+                        <Star size={13} className="fill-primary text-primary" />
+                        <span className="font-semibold text-foreground">{product.rating}</span>
+                        <span>· {product.reviews} reviews</span>
+                      </>
+                    )}
+                    <span
+                      className={`ml-auto text-[0.65rem] font-semibold uppercase tracking-[0.12em] ${
+                        product.inStock ? "text-emerald-700" : "text-primary"
+                      }`}
+                    >
+                      {product.inStock ? "In stock" : "Sold out"}
                     </span>
                   </div>
-                  <h2 className="mt-2 font-display text-xl font-semibold uppercase text-navy">
+                  <h2
+                    title={product.name}
+                    className="mt-2 line-clamp-2 font-display text-xl font-semibold uppercase text-navy"
+                  >
                     {product.name}
                   </h2>
                   <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">
                     {product.description}
                   </p>
+                  {product.specs.length > 0 && (
+                    <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-border pt-3 text-xs">
+                      {product.specs.slice(0, 4).map((spec) => (
+                        <div key={spec.label} className="min-w-0">
+                          <dt className="text-[0.6rem] uppercase tracking-[0.12em] text-muted-foreground">
+                            {spec.label}
+                          </dt>
+                          <dd className="truncate font-medium text-foreground" title={spec.value}>
+                            {spec.value}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  )}
                   <p className="mt-auto pt-4 font-display text-2xl font-semibold text-primary">
-                    {formatPrice(product.price)}
+                    {formatPrice(product.price, product.currency)}
                   </p>
                   <button
                     type="button"
+                    disabled={!product.inStock}
                     onClick={() => {
+                      if (!product.inStock) return;
                       const options = Object.fromEntries(
                         product.options.map((option) => [option.name, option.values[0] ?? ""]),
                       );
                       addItem({ product, qty: 1, options });
                       toast.success(`${product.name} added to cart`, {
-                        description: formatPrice(product.price),
+                        description: formatPrice(product.price, product.currency),
                       });
                     }}
-                    className="btn-brand mt-4 w-full justify-center"
+                    className="btn-brand mt-4 w-full justify-center disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    <ShoppingCart size={14} /> Add to cart
+                    <ShoppingCart size={14} /> {product.inStock ? "Add to cart" : "Sold out"}
                   </button>
                   <Link
                     to="/products"
                     search={{ q: product.name }}
                     className="mt-3 text-center text-[0.65rem] uppercase tracking-[0.12em] text-muted-foreground transition-colors hover:text-primary"
                   >
-                    Choose options
-                  </Link>
+                    View in catalogue
+                  </Link>{" "}
                 </div>
               </SpotlightCard>
             ))}

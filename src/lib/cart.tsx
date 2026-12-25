@@ -4,11 +4,10 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
-import type { Product } from "./shop-data";
+import type { Product } from "./catalog-meta";
 
 export type CartItem = {
   key: string;
@@ -64,22 +63,20 @@ const readStored = (): CartItem[] => {
 export function CartProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
   const [ready, setReady] = useState(false);
-  const hydrated = useRef(false);
 
   useEffect(() => {
     setItems(readStored());
     setReady(true);
-    hydrated.current = true;
   }, []);
 
   useEffect(() => {
-    if (!hydrated.current) return;
+    if (!ready) return;
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
     } catch {
       // Ignore storage failures (private mode, quota) — the cart still works in-session.
     }
-  }, [items]);
+  }, [items, ready]);
 
   const addItem = useCallback(({ product, qty, options }: AddToCartInput) => {
     const key = itemKey(product.id, options);

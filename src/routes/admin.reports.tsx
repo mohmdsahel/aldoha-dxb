@@ -33,7 +33,8 @@ function AdminReports() {
         <p className="eyebrow">Analytics</p>
         <h1 className="mt-1 text-3xl font-semibold text-navy">Reports & analytics</h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Revenue, discounts, refunds and product performance across settled orders.
+          Revenue, discounts, refunds and product performance across settled orders. Revenue is
+          shown net of VAT; VAT collected is reported separately.
         </p>
       </div>
 
@@ -41,8 +42,9 @@ function AdminReports() {
 
       {report && (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-            <Stat label="Settled revenue" value={formatAed(report.revenue)} />
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <Stat label="Net revenue (settled)" value={formatAed(report.revenue)} />
+            <Stat label="VAT collected" value={formatAed(report.taxCollected)} />
             <Stat label="Orders (settled)" value={String(report.orderCount)} />
             <Stat label="Average order value" value={formatAed(report.averageOrderValue)} />
             <Stat label="Discounts given" value={formatAed(report.discounts)} />

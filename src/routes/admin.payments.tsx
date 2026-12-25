@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { getAdminPayments, reconcileAdminPayment } from "@/lib/admin";
 import type { Order, PaymentRow } from "@/lib/orders.server";
+import { orderTotalAmount } from "@/lib/pricing";
 import {
   AdminError,
   Panel,
@@ -84,9 +85,7 @@ function AdminPayments() {
                   <td className={tdClass}>{order.reference}</td>
                   <td className={tdClass}>{new Date(order.createdAt).toLocaleString("en-AE")}</td>
                   <td className={tdClass}>{order.customer.email}</td>
-                  <td className={tdClass}>
-                    {formatAed(Math.max(0, order.subtotal - order.discount))}
-                  </td>
+                  <td className={tdClass}>{formatAed(orderTotalAmount(order))}</td>
                   <td className={tdClass}>
                     <span className="text-xs text-muted-foreground">{order.paymentRef ?? "—"}</span>
                   </td>

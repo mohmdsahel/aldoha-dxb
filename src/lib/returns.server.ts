@@ -1,11 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { getDb, nowIso, transaction } from "./db.server";
-import { getOrder, recordAudit, type Order } from "./orders.server";
+import { applyInventoryMovement } from "./inventory.server";
+import { issueCreditNoteForRefundInTransaction } from "./invoices.server";
+import { orderTotalAmount } from "./pricing";
+import { getOrder, recordAudit, type Order, type OrderStatus } from "./orders.server";
+import { recordOrderEvent } from "./order-events.server";
+import {
+  enqueueRefundIssuedInTransaction,
+  enqueueReturnUpdateInTransaction,
+} from "./notifications.server";
 
 export type ReturnItem = {
   productId: string;
   sku: string;
   name: string;
+  options?: Record<string, string>;
   quantity: number;
   unitAmount: number;
 };
@@ -124,11 +133,25 @@ const buildReturnReference = () => {
   return `RT-${stamp}-${suffix}`;
 };
 
+const returnLineKey = (item: { productId: string; options?: Record<string, string> }) =>
+  `${item.productId}:${JSON.stringify(item.options ?? {})}`;
+
+const normalizeOptions = (options?: Record<string, string> | null) =>
+  Object.fromEntries(
+    Object.entries(options ?? {})
+      .map(([key, value]) => [key.trim(), String(value).trim()] as const)
+      .sort((left, right) => left[0].localeCompare(right[0])),
+  );
+
 export const createReturnRequest = (input: {
   orderId: string;
   userId?: string | null;
   customerEmail: string;
-  items: Array<{ productId: string; quantity: number }>;
+  items: Array<{
+    productId: string;
+    options?: Record<string, string> | undefined;
+    quantity: number;
+  }>;
   reason: string;
 }): ReturnRecord => {
   const db = getDb();
@@ -141,62 +164,107 @@ export const createReturnRequest = (input: {
   if (!["paid", "fulfilled", "partially_refunded"].includes(order.status)) {
     throw new Error("Only paid, delivered orders can be returned.");
   }
-
-  const prior = db
-    .prepare("SELECT items FROM returns WHERE order_id = ? AND status <> 'rejected'")
-    .all(order.id) as Array<{ items: string }>;
-  const alreadyRequested = new Map<string, number>();
-  for (const row of prior) {
-    for (const item of safeJson<ReturnItem[]>(row.items, [])) {
-      alreadyRequested.set(
-        item.productId,
-        (alreadyRequested.get(item.productId) ?? 0) + item.quantity,
-      );
-    }
-  }
-
-  const items: ReturnItem[] = [];
-  for (const requested of input.items) {
-    if (requested.quantity < 1) continue;
-    const line = order.lines.find((candidate) => candidate.productId === requested.productId);
-    if (!line) throw new Error("One of the selected items is not part of this order.");
-    const remaining = line.quantity - (alreadyRequested.get(line.productId) ?? 0);
-    if (requested.quantity > remaining) {
-      throw new Error(`You can return at most ${Math.max(0, remaining)} × ${line.name}.`);
-    }
-    items.push({
-      productId: line.productId,
-      sku: line.sku,
-      name: line.name,
-      quantity: requested.quantity,
-      unitAmount: line.unitAmount,
-    });
-  }
-  if (items.length === 0) throw new Error("Select at least one item to return.");
+  const reason = input.reason.trim().slice(0, 500);
+  if (reason.length < 3) throw new Error("Please provide a reason for the return.");
 
   const id = randomUUID();
   const now = nowIso();
-  db.prepare(
-    `INSERT INTO returns (id, reference, order_id, user_id, customer_email, items, reason, status, admin_note, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'requested', '', ?, ?)`,
-  ).run(
-    id,
-    buildReturnReference(),
-    order.id,
-    input.userId ?? null,
-    order.customer.email.toLowerCase(),
-    JSON.stringify(items),
-    input.reason.trim().slice(0, 500),
-    now,
-    now,
-  );
-  recordAudit({
-    actor: input.userId ? `user:${input.userId}` : `customer:${order.customer.email}`,
-    action: "return.requested",
-    entity: "return",
-    entityId: id,
-    details: { orderId: order.id, items },
+  const reference = buildReturnReference();
+
+  transaction(db, () => {
+    const prior = db
+      .prepare("SELECT items FROM returns WHERE order_id = ? AND status <> 'rejected'")
+      .all(order.id) as Array<{ items: string }>;
+    const alreadyRequested = new Map<string, number>();
+    for (const row of prior) {
+      for (const item of safeJson<ReturnItem[]>(row.items, [])) {
+        const key = returnLineKey(item);
+        alreadyRequested.set(key, (alreadyRequested.get(key) ?? 0) + item.quantity);
+      }
+    }
+
+    const items: ReturnItem[] = [];
+    const seen = new Set<string>();
+    for (const requested of input.items) {
+      if (requested.quantity < 1) continue;
+      if (!Number.isInteger(requested.quantity)) {
+        throw new Error("Return quantity must be a whole number.");
+      }
+      const requestedOptions = normalizeOptions(requested.options);
+      const candidates = order.lines.filter(
+        (candidate) => candidate.productId === requested.productId,
+      );
+      const line = candidates.find(
+        (candidate) =>
+          JSON.stringify(normalizeOptions(candidate.options)) === JSON.stringify(requestedOptions),
+      );
+      if (!line) throw new Error("One of the selected items is not part of this order.");
+      const key = returnLineKey(line);
+      if (seen.has(key))
+        throw new Error("Duplicate return line. Combine quantities into one line.");
+      seen.add(key);
+      const remaining = line.quantity - (alreadyRequested.get(key) ?? 0);
+      if (requested.quantity > remaining) {
+        throw new Error(`You can return at most ${Math.max(0, remaining)} × ${line.name}.`);
+      }
+      items.push({
+        productId: line.productId,
+        sku: line.sku,
+        name: line.name,
+        options: normalizeOptions(line.options),
+        quantity: requested.quantity,
+        unitAmount: line.unitAmount,
+      });
+    }
+    if (items.length === 0) throw new Error("Select at least one item to return.");
+
+    db.prepare(
+      `INSERT INTO returns (id, reference, order_id, user_id, customer_email, items, reason, status, admin_note, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'requested', '', ?, ?)`,
+    ).run(
+      id,
+      reference,
+      order.id,
+      input.userId ?? null,
+      order.customer.email.toLowerCase(),
+      JSON.stringify(items),
+      reason,
+      now,
+      now,
+    );
+    const actor = input.userId ? `user:${input.userId}` : `customer:${order.customer.email}`;
+    recordAudit({
+      actor,
+      action: "return.requested",
+      entity: "return",
+      entityId: id,
+      details: { orderId: order.id, items },
+    });
+    recordOrderEvent(
+      {
+        orderId: order.id,
+        type: "return_requested",
+        title: "Return requested",
+        description: `Return ${reference} was requested.`,
+        metadata: { returnId: id, reference },
+        actor,
+        createdAt: now,
+      },
+      db,
+    );
+    enqueueReturnUpdateInTransaction(
+      db,
+      order,
+      {
+        id,
+        reference,
+        status: "requested",
+        items: items.map((item) => ({ name: item.name, quantity: item.quantity })),
+      },
+      { now: new Date(now) },
+    );
   });
+
   return getReturn(id)!;
 };
 
@@ -264,9 +332,28 @@ export const updateReturnStatus = (input: {
   if (!RETURN_STATUSES.includes(input.status)) throw new Error("Invalid return status.");
   const existing = getReturn(input.id);
   if (!existing) throw new Error("Return not found.");
-  getDb()
-    .prepare("UPDATE returns SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?")
-    .run(input.status, input.adminNote ?? existing.adminNote, nowIso(), input.id);
+  if (existing.status === input.status) return existing;
+  if (input.status === "refunded") {
+    throw new Error("Issue a refund to mark this return as refunded.");
+  }
+  const allowed: Record<ReturnStatus, ReturnStatus[]> = {
+    requested: ["approved", "rejected"],
+    approved: ["received", "rejected"],
+    received: [],
+    rejected: [],
+    refunded: [],
+  };
+  if (!allowed[existing.status].includes(input.status)) {
+    throw new Error(`Cannot change a return from ${existing.status} to ${input.status}.`);
+  }
+  const db = getDb();
+  const updatedAt = nowIso();
+  db.prepare("UPDATE returns SET status = ?, admin_note = ?, updated_at = ? WHERE id = ?").run(
+    input.status,
+    input.adminNote ?? existing.adminNote,
+    updatedAt,
+    input.id,
+  );
   recordAudit({
     actor: input.actor,
     action: `return.status.${input.status}`,
@@ -274,23 +361,66 @@ export const updateReturnStatus = (input: {
     entityId: input.id,
     details: { orderId: existing.orderId },
   });
-  return getReturn(input.id)!;
+  const updated = getReturn(input.id)!;
+  const order = getOrder(existing.orderId);
+  if (order) {
+    recordOrderEvent(
+      {
+        orderId: order.id,
+        type: `return_${input.status}`,
+        title: `Return ${updated.reference} ${input.status}`,
+        description: updated.adminNote.trim()
+          ? `Note: ${updated.adminNote.trim()}`
+          : `Return status updated to ${input.status}.`,
+        metadata: { returnId: updated.id, reference: updated.reference, status: input.status },
+        actor: input.actor,
+        createdAt: updatedAt,
+      },
+      db,
+    );
+    enqueueReturnUpdateInTransaction(
+      db,
+      order,
+      {
+        id: updated.id,
+        reference: updated.reference,
+        status: updated.status,
+        adminNote: updated.adminNote.trim() || undefined,
+        items: updated.items.map((item) => ({ name: item.name, quantity: item.quantity })),
+      },
+      { now: new Date(updatedAt) },
+    );
+  }
+  return updated;
 };
 
 export const getRefundableAmount = (orderId: string): number => {
   const db = getDb();
   const paid = db
-    .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE order_id = ? AND status = 'succeeded'")
+    .prepare(
+      "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE order_id = ? AND status = 'succeeded'",
+    )
     .get(orderId) as { total: number };
   const refunded = db
-    .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE order_id = ? AND status IN ('succeeded', 'pending')")
+    .prepare(
+      "SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE order_id = ? AND status IN ('succeeded', 'pending')",
+    )
     .get(orderId) as { total: number };
   return Math.max(0, Number(paid.total) - Number(refunded.total));
 };
 
 const recomputeRefundStatus = (order: Order, refunded: number): void => {
-  const total = Math.max(0, order.subtotal - order.discount);
-  const status = refunded >= total ? "refunded" : refunded > 0 ? "partially_refunded" : order.status;
+  const total = orderTotalAmount(order);
+  if (order.status === "disputed") return;
+  let status: OrderStatus;
+  if (refunded >= total && total > 0) {
+    status = "refunded";
+  } else if (refunded > 0) {
+    status = "partially_refunded";
+  } else {
+    status =
+      order.status === "refunded" || order.status === "partially_refunded" ? "paid" : order.status;
+  }
   if (status !== order.status) {
     getDb()
       .prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?")
@@ -298,10 +428,56 @@ const recomputeRefundStatus = (order: Order, refunded: number): void => {
   }
 };
 
-const STRIPE_REFUND_REASONS: Record<string, "duplicate" | "fraudulent" | "requested_by_customer"> = {
-  duplicate: "duplicate",
-  fraudulent: "fraudulent",
-  requested_by_customer: "requested_by_customer",
+const refundStatusFromProvider = (
+  status: string | null | undefined,
+): "pending" | "succeeded" | "failed" => {
+  if (status === "succeeded") return "succeeded";
+  if (status === "failed" || status === "canceled" || status === "cancelled") return "failed";
+  return "pending";
+};
+
+const sumSucceededRefunds = (orderId: string): number => {
+  const row = getDb()
+    .prepare(
+      "SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE order_id = ? AND status = 'succeeded'",
+    )
+    .get(orderId) as { total: number };
+  return Number(row.total);
+};
+
+const STRIPE_REFUND_REASONS: Record<string, "duplicate" | "fraudulent" | "requested_by_customer"> =
+  {
+    duplicate: "duplicate",
+    fraudulent: "fraudulent",
+    requested_by_customer: "requested_by_customer",
+  };
+
+const restockReturnedItems = (
+  db: ReturnType<typeof getDb>,
+  returnId: string,
+  orderId: string,
+  now: string,
+): void => {
+  const ret = db.prepare("SELECT status, items FROM returns WHERE id = ?").get(returnId) as
+    { status: string; items: string } | undefined;
+  if (!ret || ret.status === "refunded") return;
+  safeJson<ReturnItem[]>(ret.items, []).forEach((item, index) => {
+    applyInventoryMovement(db, {
+      productId: item.productId,
+      sku: item.sku,
+      delta: item.quantity,
+      reason: "return",
+      orderId,
+      referenceType: "return",
+      referenceId: returnId,
+      actor: "system",
+      idempotencyKey: `return:${returnId}:restock:${index}`,
+    });
+  });
+  db.prepare("UPDATE returns SET status = 'refunded', updated_at = ? WHERE id = ?").run(
+    now,
+    returnId,
+  );
 };
 
 export const createRefund = async (input: {
@@ -321,7 +497,30 @@ export const createRefund = async (input: {
   if (!Number.isFinite(amount) || amount <= 0) throw new Error("Refund amount must be positive.");
   const refundable = getRefundableAmount(order.id);
   if (amount > refundable) {
-    throw new Error(`Refund exceeds the refundable balance (${(refundable / 100).toFixed(2)} AED).`);
+    throw new Error(
+      `Refund exceeds the refundable balance (${(refundable / 100).toFixed(2)} AED).`,
+    );
+  }
+
+  let returnRecord: ReturnRecord | null = null;
+  if (input.returnId) {
+    returnRecord = getReturn(input.returnId);
+    if (!returnRecord) throw new Error("Return not found.");
+    if (returnRecord.orderId !== order.id) {
+      throw new Error("This return does not belong to the selected order.");
+    }
+    if (!["approved", "received"].includes(returnRecord.status)) {
+      throw new Error("Only approved or received returns can be refunded.");
+    }
+    const returnValue = returnRecord.items.reduce(
+      (sum, item) => sum + item.unitAmount * item.quantity,
+      0,
+    );
+    if (amount !== returnValue) {
+      throw new Error(
+        `Refund for returned items must equal their total value (${(returnValue / 100).toFixed(2)} AED). Use a standalone refund for partial amounts.`,
+      );
+    }
   }
 
   const payment = db
@@ -329,27 +528,37 @@ export const createRefund = async (input: {
       "SELECT id, provider_ref, amount, currency FROM payments WHERE order_id = ? AND status = 'succeeded' ORDER BY created_at DESC LIMIT 1",
     )
     .get(order.id) as
-    | { id: string; provider_ref: string; amount: number; currency: string }
-    | undefined;
+    { id: string; provider_ref: string; amount: number; currency: string } | undefined;
+  if (!payment) throw new Error("No settled payment found for this order.");
 
   const payments = await import("./payments.server");
-  const reason = (input.reason ?? "").trim().slice(0, 300);
-  let providerRef: string | null = null;
-  let status = "succeeded";
-
-  if (payments.isStripeConfigured() && order.paymentMode === "stripe" && order.paymentIntentId) {
-    const refund = await payments.createStripeRefund({
-      paymentIntentId: order.paymentIntentId,
-      amount,
-      ...(STRIPE_REFUND_REASONS[reason] ? { reason: STRIPE_REFUND_REASONS[reason]! } : {}),
-      idempotencyKey: `refund_${order.id}_${randomUUID()}`,
-    });
-    providerRef = refund.id;
-    status = refund.status === "failed" || refund.status === "canceled" ? "failed" : "succeeded";
-  } else {
-    providerRef = `demo_refund_${randomUUID().slice(0, 12)}`;
-    status = "succeeded";
+  if (!payments.isStripeConfigured()) {
+    throw new Error("Refunds require Stripe to be configured.");
   }
+  let paymentIntentId = order.paymentIntentId;
+  if (!paymentIntentId && order.paymentRef) {
+    const session = await payments.retrieveStripeSession(order.paymentRef);
+    paymentIntentId = typeof session.payment_intent === "string" ? session.payment_intent : null;
+    if (paymentIntentId) {
+      db.prepare("UPDATE orders SET payment_intent = ?, updated_at = ? WHERE id = ?").run(
+        paymentIntentId,
+        nowIso(),
+        order.id,
+      );
+    }
+  }
+  if (!paymentIntentId) {
+    throw new Error("This order has no Stripe payment reference to refund.");
+  }
+
+  const reason = (input.reason ?? "").trim().slice(0, 300);
+  const refund = await payments.createStripeRefund({
+    paymentIntentId,
+    amount,
+    ...(STRIPE_REFUND_REASONS[reason] ? { reason: STRIPE_REFUND_REASONS[reason]! } : {}),
+    idempotencyKey: `refund_${order.id}_${randomUUID()}`,
+  });
+  const status = refundStatusFromProvider(refund.status);
   if (status === "failed") throw new Error("The payment provider rejected the refund.");
 
   const id = randomUUID();
@@ -362,54 +571,72 @@ export const createRefund = async (input: {
       id,
       input.returnId ?? null,
       order.id,
-      payment?.id ?? null,
+      payment.id,
       amount,
       order.currency,
       reason,
-      providerRef,
+      refund.id,
       status,
       now,
       now,
     );
 
-    if (input.returnId) {
-      const ret = db.prepare("SELECT items FROM returns WHERE id = ?").get(input.returnId) as
-        | { items: string }
-        | undefined;
-      if (ret) {
-        const insertInventory = db.prepare(
-          `INSERT INTO inventory_logs (id, product_id, sku, delta, reason, order_id, created_at)
-           VALUES (?, ?, ?, ?, 'return', ?, ?)`,
-        );
-        for (const item of safeJson<ReturnItem[]>(ret.items, [])) {
-          insertInventory.run(
-            randomUUID(),
-            item.productId,
-            item.sku,
-            item.quantity,
-            order.id,
-            now,
-          );
-        }
-        db.prepare("UPDATE returns SET status = 'refunded', updated_at = ? WHERE id = ?").run(
-          now,
-          input.returnId,
-        );
-      }
+    if (status === "succeeded" && returnRecord) {
+      restockReturnedItems(db, returnRecord.id, order.id, now);
     }
 
-    const totalRow = db
-      .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE order_id = ? AND status IN ('succeeded', 'pending')")
-      .get(order.id) as { total: number };
-    recomputeRefundStatus(order, Number(totalRow.total));
+    if (status === "succeeded") {
+      recomputeRefundStatus(order, sumSucceededRefunds(order.id));
+      issueCreditNoteForRefundInTransaction(db, {
+        refundId: id,
+        order,
+        actor: input.actor,
+        now: new Date(now),
+      });
+    }
+    recordOrderEvent(
+      {
+        orderId: order.id,
+        type: status === "succeeded" ? "refund_issued" : "refund_pending",
+        title: status === "succeeded" ? "Refund issued" : "Refund processing",
+        description:
+          status === "succeeded"
+            ? "A refund was issued to the original payment method."
+            : "A refund has been initiated and is being processed.",
+        metadata: {
+          refundId: id,
+          amount,
+          currency: order.currency,
+          returnId: input.returnId ?? null,
+          status,
+        },
+        actor: input.actor,
+        createdAt: now,
+      },
+      db,
+    );
+    if (status === "succeeded") {
+      enqueueRefundIssuedInTransaction(
+        db,
+        order,
+        { id, amount, currency: order.currency, reason },
+        { now: new Date(now) },
+      );
+    }
   });
 
   recordAudit({
     actor: input.actor,
-    action: "order.refunded",
+    action: status === "succeeded" ? "order.refunded" : "order.refund_pending",
     entity: "order",
     entityId: order.id,
-    details: { refundId: id, amount, returnId: input.returnId ?? null, providerRef },
+    details: {
+      refundId: id,
+      amount,
+      returnId: input.returnId ?? null,
+      providerRef: refund.id,
+      status,
+    },
   });
   return getRefund(id)!;
 };
@@ -459,24 +686,89 @@ export type StripeRefundObject = {
 
 export const syncRefundFromProvider = (refund: StripeRefundObject): void => {
   if (!refund.id) return;
+  const providerRef = refund.id;
   const db = getDb();
-  const existing = db.prepare("SELECT id, order_id FROM refunds WHERE provider_ref = ?").get(refund.id) as
-    | { id: string; order_id: string }
+  const existing = db
+    .prepare(
+      "SELECT id, order_id, return_id, status, amount, currency, reason FROM refunds WHERE provider_ref = ?",
+    )
+    .get(providerRef) as
+    | {
+        id: string;
+        order_id: string;
+        return_id: string | null;
+        status: string;
+        amount: number;
+        currency: string;
+        reason: string | null;
+      }
     | undefined;
-  const status = refund.status === "failed" || refund.status === "canceled" ? "failed" : "succeeded";
+  const status = refundStatusFromProvider(refund.status);
   if (existing) {
-    db.prepare("UPDATE refunds SET status = ?, updated_at = ? WHERE id = ?").run(
-      status,
-      nowIso(),
-      existing.id,
-    );
-    const order = getOrder(existing.order_id);
-    if (order) {
-      const totalRow = db
-        .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE order_id = ? AND status IN ('succeeded', 'pending')")
-        .get(order.id) as { total: number };
-      recomputeRefundStatus(order, Number(totalRow.total));
-    }
+    const now = nowIso();
+    transaction(db, () => {
+      db.prepare("UPDATE refunds SET status = ?, updated_at = ? WHERE id = ?").run(
+        status,
+        now,
+        existing.id,
+      );
+      if (status === "succeeded" && existing.return_id) {
+        restockReturnedItems(db, existing.return_id, existing.order_id, now);
+      }
+      const order = getOrder(existing.order_id);
+      if (order) {
+        recomputeRefundStatus(order, sumSucceededRefunds(order.id));
+        if (status === "succeeded") {
+          issueCreditNoteForRefundInTransaction(db, {
+            refundId: existing.id,
+            order,
+            actor: "payment-webhook",
+            now: new Date(now),
+          });
+        }
+        recordOrderEvent(
+          {
+            orderId: order.id,
+            type: status === "succeeded" ? "refund_issued" : `refund_${status}`,
+            title:
+              status === "succeeded"
+                ? "Refund issued"
+                : status === "failed"
+                  ? "Refund failed"
+                  : "Refund processing",
+            description:
+              status === "succeeded"
+                ? "A refund was issued to the original payment method."
+                : status === "failed"
+                  ? "The refund could not be completed. Our team will follow up."
+                  : "A refund has been initiated and is being processed.",
+            metadata: {
+              refundId: existing.id,
+              amount: Number(existing.amount),
+              currency: existing.currency,
+              status,
+              synced: true,
+            },
+            actor: "payment-webhook",
+            createdAt: now,
+          },
+          db,
+        );
+        if (status === "succeeded") {
+          enqueueRefundIssuedInTransaction(
+            db,
+            order,
+            {
+              id: existing.id,
+              amount: Number(existing.amount),
+              currency: existing.currency,
+              reason: existing.reason?.trim() || undefined,
+            },
+            { now: new Date(now) },
+          );
+        }
+      }
+    });
     return;
   }
   const paymentIntent = typeof refund.payment_intent === "string" ? refund.payment_intent : null;
@@ -487,28 +779,85 @@ export const syncRefundFromProvider = (refund: StripeRefundObject): void => {
   if (!orderRow) return;
   const order = getOrder(orderRow.id);
   if (!order) return;
+  const paymentRow = db
+    .prepare("SELECT id FROM payments WHERE order_id = ? ORDER BY created_at DESC LIMIT 1")
+    .get(order.id) as { id: string } | undefined;
   const now = nowIso();
-  db.prepare(
-    `INSERT INTO refunds (id, return_id, order_id, payment_id, amount, currency, reason, provider_ref, status, created_at, updated_at)
-     VALUES (?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    randomUUID(),
-    order.id,
-    Number(refund.amount ?? 0),
-    (refund.currency ?? order.currency).toUpperCase(),
-    refund.reason ?? "",
-    refund.id,
-    status,
-    now,
-    now,
-  );
-  db.prepare("UPDATE orders SET payment_intent = ? WHERE id = ?").run(paymentIntent, order.id);
-  if (order) {
-    const totalRow = db
-      .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE order_id = ? AND status IN ('succeeded', 'pending')")
-      .get(order.id) as { total: number };
-    recomputeRefundStatus(order, Number(totalRow.total));
-  }
+  const refundId = randomUUID();
+  transaction(db, () => {
+    db.prepare(
+      `INSERT INTO refunds (id, return_id, order_id, payment_id, amount, currency, reason, provider_ref, status, created_at, updated_at)
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      refundId,
+      order.id,
+      paymentRow?.id ?? null,
+      Number(refund.amount ?? 0),
+      (refund.currency ?? order.currency).toUpperCase(),
+      refund.reason ?? "",
+      providerRef,
+      status,
+      now,
+      now,
+    );
+    db.prepare("UPDATE orders SET payment_intent = ? WHERE id = ?").run(paymentIntent, order.id);
+    recordAudit({
+      actor: "payment-webhook",
+      action: "refund.synced_from_provider",
+      entity: "order",
+      entityId: order.id,
+      details: { refundId, providerRef: refund.id, amount: Number(refund.amount ?? 0), status },
+    });
+    recomputeRefundStatus(order, sumSucceededRefunds(order.id));
+    if (status === "succeeded") {
+      issueCreditNoteForRefundInTransaction(db, {
+        refundId,
+        order,
+        actor: "payment-webhook",
+        now: new Date(now),
+      });
+    }
+    const refundCurrency = (refund.currency ?? order.currency).toUpperCase();
+    recordOrderEvent(
+      {
+        orderId: order.id,
+        type: status === "succeeded" ? "refund_issued" : `refund_${status}`,
+        title:
+          status === "succeeded"
+            ? "Refund issued"
+            : status === "failed"
+              ? "Refund failed"
+              : "Refund processing",
+        description:
+          status === "succeeded"
+            ? "A refund was issued to the original payment method."
+            : "A refund was recorded from the payment provider.",
+        metadata: {
+          refundId,
+          amount: Number(refund.amount ?? 0),
+          currency: refundCurrency,
+          status,
+          synced: true,
+        },
+        actor: "payment-webhook",
+        createdAt: now,
+      },
+      db,
+    );
+    if (status === "succeeded") {
+      enqueueRefundIssuedInTransaction(
+        db,
+        order,
+        {
+          id: refundId,
+          amount: Number(refund.amount ?? 0),
+          currency: refundCurrency,
+          reason: refund.reason?.trim() || undefined,
+        },
+        { now: new Date(now) },
+      );
+    }
+  });
 };
 
 export type StripeDisputeObject = {
@@ -569,19 +918,29 @@ export const syncDisputeFromProvider = (dispute: StripeDisputeObject): void => {
     const order = getOrder(orderId);
     if (order) {
       const open =
-        status !== "won" && status !== "lost" && status !== "warning_closed" && status !== "charge_refunded";
+        status !== "won" &&
+        status !== "lost" &&
+        status !== "warning_closed" &&
+        status !== "charge_refunded";
       if (open && order.status !== "disputed") {
         db.prepare("UPDATE orders SET status = 'disputed', updated_at = ? WHERE id = ?").run(
           now,
           order.id,
         );
       } else if (!open && order.status === "disputed") {
-        const totalRow = db
-          .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE order_id = ? AND status IN ('succeeded', 'pending')")
-          .get(order.id) as { total: number };
-        const refunded = Number(totalRow.total);
-        const total = Math.max(0, order.subtotal - order.discount);
-        const restored = refunded >= total ? "refunded" : refunded > 0 ? "partially_refunded" : "paid";
+        let restored: OrderStatus;
+        if (status === "lost" || status === "charge_refunded") {
+          restored = "refunded";
+        } else {
+          const refunded = sumSucceededRefunds(order.id);
+          const total = orderTotalAmount(order);
+          restored =
+            refunded >= total && total > 0
+              ? "refunded"
+              : refunded > 0
+                ? "partially_refunded"
+                : "paid";
+        }
         db.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?").run(
           restored,
           now,
@@ -595,6 +954,24 @@ export const syncDisputeFromProvider = (dispute: StripeDisputeObject): void => {
         entityId: String(dispute.id),
         details: { orderId, status, amount: dispute.amount ?? 0 },
       });
+      recordOrderEvent(
+        {
+          orderId: order.id,
+          type: "dispute_updated",
+          title: "Payment dispute updated",
+          description: `The payment provider reported a dispute status of ${status}.`,
+          metadata: {
+            disputeId: dispute.id,
+            status,
+            amount: Number(dispute.amount ?? 0),
+            currency: (dispute.currency ?? order.currency).toUpperCase(),
+          },
+          visibleToCustomer: open,
+          actor: "payment-webhook",
+          createdAt: now,
+        },
+        db,
+      );
     }
   }
 };

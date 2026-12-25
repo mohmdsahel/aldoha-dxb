@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" width="800" height="600" role="img" aria-labelledby="title">
+  <title>Car care, covers and glass</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#071a33"/>
+      <stop offset="1" stop-color="#102a4c"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#ffffff" stroke-opacity=".05"/>
+    </pattern>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg)"/>
+  <rect width="800" height="600" fill="url(#grid)"/>
+  <circle cx="650" cy="120" r="230" fill="#fb923c" opacity=".12"/>
+  <circle cx="130" cy="520" r="170" fill="#fb923c" opacity=".07"/>
+  <g fill="none" stroke="#f8fafc" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M150 405 L190 315 Q205 280 244 274 L380 258 Q418 254 446 278 L530 340 L640 358 Q676 365 676 398 V425 Q676 445 652 445 H610 A57 57 0 0 0 496 445 H308 A57 57 0 0 0 194 445 H164 Q140 445 140 425 Z"/>
+    <path d="M250 324 L398 304 L466 350 L238 350" stroke-width="9"/>
+    <circle cx="251" cy="445" r="39"/>
+    <circle cx="553" cy="445" r="39"/>
+    <path d="M400 132 Q450 185 450 224 Q450 272 400 294 Q350 272 350 224 Q350 185 400 132 Z" stroke="#fb923c"/>
+    <path d="M385 225 Q400 240 416 213" stroke="#fb923c" stroke-width="10"/>
+    <path d="M245 212 V250 M226 231 H264" stroke="#fb923c"/>
+    <path d="M560 188 V220 M544 204 H576" stroke="#fb923c"/>
+  </g>
+</svg>

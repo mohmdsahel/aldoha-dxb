@@ -6,9 +6,11 @@ import {
   getRequestUrl,
   setCookie,
 } from "@tanstack/react-start/server";
-import { getDb, nowIso } from "./db.server";
+import { getDb, nowIso, transaction } from "./db.server";
 import { hashPassword, passwordIssues, verifyPassword } from "./password";
 import { can, isRole, type Permission, type Role } from "./rbac";
+import { issueEmailVerificationInTransaction } from "./auth-recovery.server";
+import { resolveEmailOrigin } from "./notifications.server";
 
 export const SESSION_COOKIE = "aldoha_session";
 const SESSION_DAYS = 30;
@@ -21,6 +23,8 @@ export type SessionUser = {
   role: Role;
   status: "active" | "suspended";
   stripeCustomerId: string | null;
+  emailVerifiedAt: string | null;
+  emailVerified: boolean;
   createdAt: string;
 };
 
@@ -33,6 +37,7 @@ type UserRow = {
   role: string;
   status: string;
   stripe_customer_id: string | null;
+  email_verified_at: string | null;
   created_at: string;
   updated_at: string;
   last_login_at: string | null;
@@ -46,17 +51,32 @@ const toSessionUser = (row: UserRow): SessionUser => ({
   role: isRole(row.role) ? row.role : "customer",
   status: row.status === "suspended" ? "suspended" : "active",
   stripeCustomerId: row.stripe_customer_id,
+  emailVerifiedAt: row.email_verified_at ?? null,
+  emailVerified: Boolean(row.email_verified_at),
   createdAt: row.created_at,
 });
 
 const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 
 const isHttps = () => {
+  const forwardedProto = getRequestHeader("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+  if (forwardedProto === "https") return true;
+  if (forwardedProto === "http") return false;
   try {
-    return new URL(getRequestUrl()).protocol === "https:";
+    const url = new URL(getRequestUrl());
+    if (url.protocol === "https:") return true;
   } catch {
-    return process.env["NODE_ENV"] === "production";
+    // Fall through to environment checks.
   }
+  const appOrigin = process.env["APP_ORIGIN"]?.trim();
+  if (appOrigin) {
+    try {
+      return new URL(appOrigin).protocol === "https:";
+    } catch {
+      // Ignore malformed APP_ORIGIN here; commerce reports it.
+    }
+  }
+  return process.env["NODE_ENV"] === "production";
 };
 
 const writeAudit = (
@@ -91,21 +111,36 @@ let adminSeeded = false;
 /** Creates the initial administrator from ADMIN_EMAIL / ADMIN_PASSWORD when configured. */
 export const ensureAdminSeed = () => {
   if (adminSeeded) return;
-  adminSeeded = true;
   const email = process.env["ADMIN_EMAIL"]?.trim().toLowerCase();
   const password = process.env["ADMIN_PASSWORD"];
-  if (!email || !password) return;
+  if (!email || !password) {
+    adminSeeded = true;
+    return;
+  }
   const db = getDb();
   const existing = db.prepare("SELECT id FROM users WHERE email = ?").get(email) as
-    | { id: string }
-    | undefined;
-  if (existing) return;
-  const now = nowIso();
-  db.prepare(
-    `INSERT INTO users (id, email, password_hash, name, phone, role, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, '', 'admin', 'active', ?, ?)`,
-  ).run(randomUUID(), email, hashPassword(password), "Administrator", now, now);
-  writeAudit("system", "user.seeded_admin", "user", email);
+    { id: string } | undefined;
+  if (existing) {
+    adminSeeded = true;
+    return;
+  }
+  const issues = passwordIssues(password);
+  if (issues[0]) {
+    console.error(`ADMIN_PASSWORD does not meet policy; admin account not created: ${issues[0]}`);
+    adminSeeded = true;
+    return;
+  }
+  try {
+    const now = nowIso();
+    db.prepare(
+      `INSERT INTO users (id, email, password_hash, name, phone, role, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, '', 'admin', 'active', ?, ?)`,
+    ).run(randomUUID(), email, hashPassword(password), "Administrator", now, now);
+    writeAudit("system", "user.seeded_admin", "user", email);
+    adminSeeded = true;
+  } catch (error) {
+    console.error("Could not create bootstrap admin account; will retry on next request", error);
+  }
 };
 
 const createSession = (userId: string): void => {
@@ -150,10 +185,18 @@ export const registerUser = (input: {
 
   const id = randomUUID();
   const now = nowIso();
-  db.prepare(
-    `INSERT INTO users (id, email, password_hash, name, phone, role, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 'customer', 'active', ?, ?)`,
-  ).run(id, email, hashPassword(input.password), input.name.trim(), (input.phone ?? "").trim(), now, now);
+  const name = input.name.trim();
+  transaction(getDb(), () => {
+    db.prepare(
+      `INSERT INTO users (id, email, password_hash, name, phone, role, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'customer', 'active', ?, ?)`,
+    ).run(id, email, hashPassword(input.password), name, (input.phone ?? "").trim(), now, now);
+    issueEmailVerificationInTransaction(
+      db,
+      { id, email, name },
+      { now: new Date(now), origin: resolveEmailOrigin() },
+    );
+  });
 
   createSession(id);
   writeAudit(`user:${id}`, "user.registered", "user", id);

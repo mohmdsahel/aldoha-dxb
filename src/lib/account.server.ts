@@ -1,8 +1,19 @@
 import { randomUUID } from "node:crypto";
 import { getDb, nowIso } from "./db.server";
 import { requireUser, type SessionUser } from "./auth.server";
-import { orderTotal, recordAudit, type Order, type OrderStatus } from "./orders.server";
+import {
+  orderTotal,
+  recordAudit,
+  type Order,
+  type OrderLine,
+  type OrderStatus,
+} from "./orders.server";
+import type { AnyTaxDocument, DocumentSummary } from "./invoicing";
+import type { ReturnItem, ReturnRecord } from "./returns.server";
 import { hashPassword, passwordIssues, verifyPassword } from "./password";
+import type { FulfillmentStatus } from "./fulfillment";
+import type { Shipment, ShipmentItem } from "./fulfillment.server";
+import type { OrderEvent } from "./order-events.server";
 
 export type AddressRecord = {
   id: string;
@@ -15,18 +26,94 @@ export type AddressRecord = {
   isDefault: boolean;
 };
 
+export type PublicOrderLine = Omit<OrderLine, "sku">;
+export type PublicReturnItem = Omit<ReturnItem, "sku">;
+export type PublicReturnRecord = Omit<ReturnRecord, "items"> & { items: PublicReturnItem[] };
+
+export type AccountShipmentItem = {
+  name: string;
+  options: Record<string, string>;
+  quantity: number;
+};
+
+export type AccountShipment = {
+  id: string;
+  reference: string;
+  carrier: string;
+  service: string;
+  status: Shipment["status"];
+  trackingNumber: string | null;
+  trackingUrl: string | null;
+  createdAt: string;
+  shippedAt: string | null;
+  deliveredAt: string | null;
+  items: AccountShipmentItem[];
+};
+
+export type AccountTimelineEvent = {
+  id: string;
+  type: string;
+  title: string;
+  description: string;
+  createdAt: string;
+};
+
+const publicShipmentItem = (item: ShipmentItem): AccountShipmentItem => ({
+  name: item.name,
+  options: item.options,
+  quantity: item.quantity,
+});
+
+const toPublicShipment = (shipment: Shipment): AccountShipment => ({
+  id: shipment.id,
+  reference: shipment.reference,
+  carrier: shipment.carrier,
+  service: shipment.service,
+  status: shipment.status,
+  trackingNumber: shipment.trackingNumber,
+  trackingUrl: shipment.trackingUrl,
+  createdAt: shipment.createdAt,
+  shippedAt: shipment.shippedAt,
+  deliveredAt: shipment.deliveredAt,
+  items: shipment.items.map(publicShipmentItem),
+});
+
+const toPublicEvent = (event: OrderEvent): AccountTimelineEvent => ({
+  id: event.id,
+  type: event.type,
+  title: event.title,
+  description: event.description,
+  createdAt: event.createdAt,
+});
+
 export type AccountOrder = {
   id: string;
   reference: string;
   createdAt: string;
   status: OrderStatus;
-  paymentMode: "stripe" | "demo";
+  fulfillmentStatus: FulfillmentStatus;
+  paymentMode: Order["paymentMode"];
   currency: string;
   subtotal: number;
   discount: number;
+  shippingName: string | null;
+  shippingAmount: number;
+  taxRateBp: number;
+  taxAmount: number;
+  taxInclusive: boolean;
   total: number;
-  lines: Order["lines"];
+  lines: PublicOrderLine[];
   customer: Order["customer"];
+  shipments: AccountShipment[];
+  events: AccountTimelineEvent[];
+};
+
+const toPublicReturn = (record: ReturnRecord): PublicReturnRecord => {
+  const { items, ...rest } = record;
+  return {
+    ...rest,
+    items: items.map(({ sku: _sku, ...item }) => item),
+  };
 };
 
 export type SavedPaymentMethod = {
@@ -44,9 +131,9 @@ export type AccountOverview = {
   orders: AccountOrder[];
   addresses: AddressRecord[];
   paymentMethods: SavedPaymentMethod[];
-  returns: Awaited<ReturnType<typeof import("./returns.server").listReturnsForUser>>;
-  loyaltyPoints: number;
+  returns: PublicReturnRecord[];
   refunds: Awaited<ReturnType<typeof import("./returns.server").listRefunds>>;
+  documents: DocumentSummary[];
 };
 
 type Row = Record<string, unknown>;
@@ -56,22 +143,40 @@ export const getAccountOverview = async (): Promise<AccountOverview> => {
   const db = getDb();
   const orders = await import("./orders.server");
   const returns = await import("./returns.server");
-  const promotions = await import("./promotions.server");
+  const invoices = await import("./invoices.server");
+  const fulfillment = await import("./fulfillment.server");
+  const orderEvents = await import("./order-events.server");
 
   const orderRows = orders.listOrders({ userId: user.id, limit: 200 });
-  const myOrders: AccountOrder[] = orderRows.map((order) => ({
-    id: order.id,
-    reference: order.reference,
-    createdAt: order.createdAt,
-    status: order.status,
-    paymentMode: order.paymentMode,
-    currency: order.currency,
-    subtotal: order.subtotal,
-    discount: order.discount,
-    total: orderTotal(order),
-    lines: order.lines,
-    customer: order.customer,
-  }));
+  const myOrders: AccountOrder[] = orderRows.map((order) => {
+    const shipmentState = fulfillment.getOrderShipmentState(order);
+    return {
+      id: order.id,
+      reference: order.reference,
+      createdAt: order.createdAt,
+      status: order.status,
+      fulfillmentStatus: shipmentState.summary.status,
+      paymentMode: order.paymentMode,
+      currency: order.currency,
+      subtotal: order.subtotal,
+      discount: order.discount,
+      shippingName: order.shippingName,
+      shippingAmount: order.shippingAmount,
+      taxRateBp: order.taxRateBp,
+      taxAmount: order.taxAmount,
+      taxInclusive: order.taxInclusive,
+      total: orderTotal(order),
+      lines: order.lines.map(({ sku: _sku, ...line }) => line),
+      customer: order.customer,
+      shipments: shipmentState.shipments
+        .filter((shipment) => shipment.status !== "cancelled")
+        .map(toPublicShipment),
+      events: orderEvents
+        .listOrderEvents(order.id, { visibleOnly: true, limit: 100 })
+        .map(toPublicEvent),
+    };
+  });
+  const documents = invoices.listDocumentsForOrders(orderRows.map((order) => order.id));
 
   const addressRows = db
     .prepare("SELECT * FROM addresses WHERE user_id = ? ORDER BY is_default DESC, created_at DESC")
@@ -88,7 +193,9 @@ export const getAccountOverview = async (): Promise<AccountOverview> => {
   }));
 
   const methodRows = db
-    .prepare("SELECT * FROM payment_methods WHERE user_id = ? ORDER BY is_default DESC, created_at DESC")
+    .prepare(
+      "SELECT * FROM payment_methods WHERE user_id = ? ORDER BY is_default DESC, created_at DESC",
+    )
     .all(user.id) as Row[];
   const paymentMethods: SavedPaymentMethod[] = methodRows.map((row) => ({
     id: String(row["id"]),
@@ -110,16 +217,28 @@ export const getAccountOverview = async (): Promise<AccountOverview> => {
     orders: myOrders,
     addresses,
     paymentMethods,
-    returns: myReturns,
-    loyaltyPoints: promotions.getLoyaltyBalance(user.id),
+    returns: myReturns.map(toPublicReturn),
     refunds,
+    documents,
   };
 };
 
-export const updateProfile = (input: {
-  name: string;
-  phone: string;
-}): SessionUser => {
+export const getAccountDocument = async (id: string): Promise<AnyTaxDocument> => {
+  const user = requireUser();
+  const invoices = await import("./invoices.server");
+  const orders = await import("./orders.server");
+  const document = invoices.getDocumentById(id);
+  if (!document) throw new Error("Document not found.");
+  const order = orders.getOrder(document.orderId);
+  const ownsOrder =
+    order !== null &&
+    ((order.userId !== null && order.userId === user.id) ||
+      order.customer.email.toLowerCase() === user.email.toLowerCase());
+  if (!ownsOrder) throw new Error("Document not found.");
+  return document;
+};
+
+export const updateProfile = (input: { name: string; phone: string }): SessionUser => {
   const user = requireUser();
   getDb()
     .prepare("UPDATE users SET name = ?, phone = ?, updated_at = ? WHERE id = ?")
@@ -141,8 +260,7 @@ export const changePassword = (input: {
   const issues = passwordIssues(input.newPassword);
   if (issues[0]) throw new Error(issues[0]);
   const row = getDb().prepare("SELECT password_hash FROM users WHERE id = ?").get(user.id) as
-    | { password_hash: string }
-    | undefined;
+    { password_hash: string } | undefined;
   if (!row || !verifyPassword(input.currentPassword, row.password_hash)) {
     throw new Error("Current password is incorrect.");
   }
@@ -199,18 +317,29 @@ export const deleteAddress = (id: string): { ok: true } => {
 
 export const requestReturn = async (input: {
   orderId: string;
-  items: Array<{ productId: string; quantity: number }>;
+  items: Array<{
+    productId: string;
+    options?: Record<string, string> | undefined;
+    quantity: number;
+  }>;
   reason: string;
 }) => {
   const user = requireUser();
   const returns = await import("./returns.server");
-  return returns.createReturnRequest({
+  const record = returns.createReturnRequest({
     orderId: input.orderId,
     userId: user.id,
     customerEmail: user.email,
     items: input.items,
     reason: input.reason,
   });
+  try {
+    const email = await import("./email.server");
+    await email.processEmailOutbox({ limit: 5 });
+  } catch (error) {
+    console.error("Email outbox processing failed after return request", error);
+  }
+  return toPublicReturn(record);
 };
 
 export const startSavedMethodSetup = async (): Promise<{ url: string }> => {

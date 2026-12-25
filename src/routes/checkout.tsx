@@ -6,8 +6,21 @@ import { PageHeader, SiteLayout } from "@/components/site/SiteLayout";
 import { useCart } from "@/lib/cart";
 import { getCurrentUser } from "@/lib/auth";
 import { getAccount } from "@/lib/account";
-import { getCheckoutStatus, startCheckout } from "@/lib/commerce";
-import { formatPrice } from "@/lib/shop-data";
+import {
+  getCheckoutQuote,
+  getCheckoutStatus,
+  getPaymentAvailability,
+  startCheckout,
+  startShopifyCheckout,
+} from "@/lib/commerce";
+import { formatPrice } from "@/lib/catalog-meta";
+import {
+  formatMoneyMinor,
+  normalizeCountry,
+  normalizeEmirate,
+  UAE_EMIRATES,
+  type CheckoutPricingQuote,
+} from "@/lib/pricing";
 import { pageBanners } from "@/lib/site-data";
 
 type CheckoutSearch = { status?: string | undefined; session_id?: string | undefined };
@@ -44,56 +57,134 @@ const emptyForm = {
   address: "",
   city: "Dubai",
   country: "United Arab Emirates",
+  emirate: "Dubai",
   notes: "",
 };
 
-type ConfirmState = "checking" | "paid" | "pending" | "failed" | "expired" | "cancelled" | "not_found";
+type ConfirmState =
+  "checking" | "paid" | "pending" | "failed" | "expired" | "cancelled" | "not_found";
+type PaymentMode = "checking" | "shopify" | "stripe" | "none";
 
 function Checkout() {
   const { items, subtotal, clear, ready, count } = useCart();
   const search = Route.useSearch();
   const [form, setForm] = useState(emptyForm);
   const [promoCode, setPromoCode] = useState("");
-  const [redeemPoints, setRedeemPoints] = useState(false);
-  const [signedIn, setSignedIn] = useState(false);
-  const [loyaltyPoints, setLoyaltyPoints] = useState(0);
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>("checking");
   const [submitting, setSubmitting] = useState(false);
-  const [demoOrder, setDemoOrder] = useState<{
-    reference: string;
-    total: number;
-    discount: number;
-    promotions: string[];
-  } | null>(null);
   const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState>("checking");
+  const [quote, setQuote] = useState<CheckoutPricingQuote | null>(null);
+  const [quoteError, setQuoteError] = useState("");
+  const [promoError, setPromoError] = useState("");
+  const [quoteLoading, setQuoteLoading] = useState(false);
+  const [selectedRateId, setSelectedRateId] = useState<string | null>(null);
 
-  // Prefill delivery details and loyalty balance for signed-in customers.
+  // Prefill delivery details for signed-in customers.
   useEffect(() => {
     let active = true;
     getCurrentUser()
       .then((user) => {
         if (!active || !user) return;
-        setSignedIn(true);
         setForm((current) => ({
           ...current,
           name: current.name || user.name,
           email: current.email || user.email,
           phone: current.phone || user.phone,
         }));
-        return getAccount().then((overview) => {
-          if (active) setLoyaltyPoints(overview.loyaltyPoints);
-        });
+        return getAccount()
+          .then((overview) => {
+            if (!active) return;
+            const saved =
+              overview.addresses.find((address) => address.isDefault) ?? overview.addresses[0];
+            if (!saved) return;
+            setForm((current) => ({
+              ...current,
+              name: current.name || saved.name,
+              phone: current.phone || saved.phone,
+              address: current.address || saved.address,
+              city: current.address ? current.city : saved.city || current.city,
+              country: current.address ? current.country : saved.country || current.country,
+              emirate: normalizeEmirate(saved.city) ?? current.emirate,
+            }));
+          })
+          .catch(() => undefined);
       })
       .catch(() => {
         // Guest checkout remains available if the session lookup fails.
+      });
+    getPaymentAvailability()
+      .then((availability) => {
+        if (!active) return;
+        setPaymentMode(
+          availability.shopifyReady ? "shopify" : availability.stripeReady ? "stripe" : "none",
+        );
+      })
+      .catch(() => {
+        // The server still validates payment availability on submit.
       });
     return () => {
       active = false;
     };
   }, []);
 
+  const itemsKey = items.map((item) => `${item.key}:${item.qty}`).join("|");
+
+  useEffect(() => {
+    if (!ready || items.length === 0 || paymentMode !== "stripe") {
+      setQuote(null);
+      setQuoteError("");
+      setPromoError("");
+      setQuoteLoading(false);
+      return;
+    }
+    let active = true;
+    setQuoteLoading(true);
+    const timer = setTimeout(() => {
+      const checkoutItems = items.map((item) => ({
+        productId: item.id,
+        options: item.options,
+        quantity: item.qty,
+      }));
+      getCheckoutQuote({
+        data: {
+          items: checkoutItems,
+          location: {
+            country: form.country.trim() || "United Arab Emirates",
+            ...(form.emirate ? { emirate: form.emirate } : {}),
+            ...(form.city.trim() ? { city: form.city.trim() } : {}),
+          },
+          ...(promoCode.trim() ? { promoCode: promoCode.trim() } : {}),
+          ...(selectedRateId ? { shippingRateId: selectedRateId } : {}),
+        },
+      })
+        .then((result) => {
+          if (!active) return;
+          setQuote(result.quote);
+          setQuoteError(result.error ?? "");
+          setPromoError(result.promoError ?? "");
+        })
+        .catch((error: unknown) => {
+          if (!active) return;
+          setQuote(null);
+          setQuoteError(
+            error instanceof Error ? error.message : "Could not calculate delivery and totals.",
+          );
+        })
+        .finally(() => {
+          if (active) setQuoteLoading(false);
+        });
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+    // itemsKey tracks cart line/quantity changes without refetching on identity-only changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, itemsKey, paymentMode, form.country, form.emirate, form.city, promoCode, selectedRateId]);
+
   const stripeSuccess = search.status === "success" && Boolean(search.session_id);
-  const paid = demoOrder !== null || (stripeSuccess && confirmState === "paid");
+  const paid = stripeSuccess && confirmState === "paid";
 
   // Only empty the cart once the order is actually settled.
   useEffect(() => {
@@ -123,7 +214,11 @@ function Checkout() {
           setConfirmState("paid");
           return;
         }
-        if (result.status === "failed" || result.status === "expired" || result.status === "cancelled") {
+        if (
+          result.status === "failed" ||
+          result.status === "expired" ||
+          result.status === "cancelled"
+        ) {
           setConfirmState(result.status);
           return;
         }
@@ -160,12 +255,6 @@ function Checkout() {
             Reference: {reference}
           </p>
         )}
-        {demoOrder && demoOrder.discount > 0 && (
-          <p className="mt-3 text-sm text-primary">
-            Savings applied: {formatPrice(demoOrder.discount)}
-            {demoOrder.promotions.length > 0 ? ` (${demoOrder.promotions.join(", ")})` : ""}
-          </p>
-        )}
         <div className="mt-8 flex flex-wrap justify-center gap-4">
           <Link to="/products" className="btn-brand">
             Continue shopping <ArrowRight size={14} />
@@ -182,7 +271,7 @@ function Checkout() {
     return confirmation(
       "Thank you.",
       "Your payment was received and your order is being prepared. Our team will contact you to confirm fitment, delivery and any trade requirements.",
-      confirmedRef ?? demoOrder?.reference ?? null,
+      confirmedRef,
     );
   }
 
@@ -227,7 +316,9 @@ function Checkout() {
         <section className="container-site flex flex-col items-center py-24 text-center">
           <p className="eyebrow">Payment processing</p>
           <h1 className="mt-3 text-5xl font-semibold text-navy md:text-6xl">
-            {confirmState === "pending" ? "Still confirming your payment." : "Confirming your payment…"}
+            {confirmState === "pending"
+              ? "Still confirming your payment."
+              : "Confirming your payment…"}
           </h1>
           <p className="mt-4 max-w-lg text-muted-foreground">
             {confirmState === "pending"
@@ -281,37 +372,64 @@ function Checkout() {
     );
   }
 
+  if (paymentMode === "checking") {
+    return (
+      <SiteLayout>
+        <section className="container-site min-h-[50vh] py-24">
+          <p className="text-sm uppercase tracking-[0.12em] text-muted-foreground">
+            Checking checkout options…
+          </p>
+        </section>
+      </SiteLayout>
+    );
+  }
+
+  const isShopify = paymentMode === "shopify";
+  const isUae = normalizeCountry(form.country) === "AE";
+  const activeRateId = selectedRateId ?? quote?.selectedShippingRateId ?? null;
+  const stripeQuoteReady = quote !== null && !quoteLoading && !quoteError;
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (items.length === 0) return;
+    if (!isShopify && !stripeQuoteReady) {
+      toast.error("Check your delivery details", {
+        description: quoteError || "Delivery and totals are still being calculated.",
+      });
+      return;
+    }
     setSubmitting(true);
     try {
-      const result = await startCheckout({
-        data: {
-          items: items.map((item) => ({
-            productId: item.id,
-            options: item.options,
-            quantity: item.qty,
-          })),
-          customer: form,
-          ...(promoCode.trim() ? { promoCode: promoCode.trim() } : {}),
-          ...(signedIn && redeemPoints ? { redeemPoints: true } : {}),
-        },
-      });
+      const checkoutItems = items.map((item) => ({
+        productId: item.id,
+        options: item.options,
+        quantity: item.qty,
+      }));
 
-      if (result.mode === "stripe") {
+      if (isShopify) {
+        const result = await startShopifyCheckout({
+          data: {
+            items: checkoutItems,
+            ...(form.email.trim() ? { email: form.email.trim() } : {}),
+            ...(form.notes.trim() ? { note: form.notes.trim() } : {}),
+          },
+        });
         window.location.assign(result.url);
         return;
       }
 
-      setDemoOrder({
-        reference: result.reference,
-        total: result.total / 100,
-        discount: result.discount / 100,
-        promotions: result.promotions,
+      const result = await startCheckout({
+        data: {
+          items: checkoutItems,
+          customer: form,
+          ...(promoCode.trim() ? { promoCode: promoCode.trim() } : {}),
+          ...(activeRateId ? { shippingRateId: activeRateId } : {}),
+        },
       });
+
+      window.location.assign(result.url);
     } catch (error) {
-      toast.error("Payment could not be started", {
+      toast.error("Checkout could not be started", {
         description: error instanceof Error ? error.message : "Please try again.",
       });
     } finally {
@@ -327,147 +445,309 @@ function Checkout() {
         image={pageBanners.checkout}
         imageAlt="Order being loaded for delivery in Dubai"
       >
-        Enter your delivery details, then complete payment on our secure payment page.
+        {isShopify
+          ? "Review your order, then enter your delivery details and payment on Shopify's secure checkout."
+          : "Enter your delivery details, then complete payment on our secure payment page."}
       </PageHeader>
 
       <section className="container-site grid gap-12 py-16 lg:grid-cols-[1.5fr_1fr]">
         <form onSubmit={submit} className="space-y-4 border border-border p-6 sm:p-8">
-          <p className="eyebrow">Delivery details</p>
-          <h2 className="text-3xl font-semibold text-navy">Where should we deliver?</h2>
+          <p className="eyebrow">{isShopify ? "Contact" : "Delivery details"}</p>
+          <h2 className="text-3xl font-semibold text-navy">
+            {isShopify ? "Continue to secure checkout." : "Where should we deliver?"}
+          </h2>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="block">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
-                Full name
-              </span>
-              <input
-                required
-                className={field}
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
-                Email
-              </span>
-              <input
-                required
-                type="email"
-                className={field}
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
-                Phone / WhatsApp
-              </span>
-              <input
-                required
-                className={field}
-                value={form.phone}
-                onChange={(e) => setForm({ ...form, phone: e.target.value })}
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
-                City
-              </span>
-              <input
-                required
-                className={field}
-                value={form.city}
-                onChange={(e) => setForm({ ...form, city: e.target.value })}
-              />
-            </label>
-          </div>
-
-          <label className="block">
-            <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
-              Delivery address
-            </span>
-            <input
-              required
-              className={field}
-              value={form.address}
-              onChange={(e) => setForm({ ...form, address: e.target.value })}
-            />
-          </label>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="block">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
-                Country
-              </span>
-              <input
-                required
-                className={field}
-                value={form.country}
-                onChange={(e) => setForm({ ...form, country: e.target.value })}
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
-                Vehicle / fitment notes (optional)
-              </span>
-              <input
-                className={field}
-                value={form.notes}
-                onChange={(e) => setForm({ ...form, notes: e.target.value })}
-              />
-            </label>
-          </div>
-
-          <div className="border-t border-border pt-6">
-            <p className="eyebrow flex items-center gap-2">
-              <TicketPercent size={15} className="text-primary" /> Offers & rewards
-            </p>
-            <label className="mt-3 block">
-              <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
-                Promo code (optional)
-              </span>
-              <input
-                className={field}
-                maxLength={40}
-                placeholder="Enter discount code"
-                value={promoCode}
-                onChange={(e) => setPromoCode(e.target.value)}
-              />
-            </label>
-            {signedIn && loyaltyPoints > 0 && (
-              <label className="mt-3 flex items-start gap-2 text-sm text-muted-foreground">
-                <input
-                  type="checkbox"
-                  className="mt-1"
-                  checked={redeemPoints}
-                  onChange={(e) => setRedeemPoints(e.target.checked)}
-                />
-                <span>
-                  Redeem my loyalty points ({loyaltyPoints.toLocaleString("en-AE")} points ≈{" "}
-                  {formatPrice(loyaltyPoints / 100)})
+          {isShopify ? (
+            <div className="space-y-4">
+              <p className="text-sm text-muted-foreground">
+                Delivery address, shipping options and payment are completed on Shopify's secure
+                checkout. Your order confirmation and tracking will come from Shopify.
+              </p>
+              <label className="block">
+                <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                  Email (optional — to prefill Shopify checkout)
                 </span>
+                <input
+                  type="email"
+                  className={field}
+                  value={form.email}
+                  onChange={(e) => setForm({ ...form, email: e.target.value })}
+                />
               </label>
-            )}
-            <p className="mt-2 text-xs text-muted-foreground">
-              Automatic offers and eligible discounts are applied when you place the order.
-            </p>
-          </div>
+              <label className="block">
+                <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                  Vehicle / fitment notes (optional)
+                </span>
+                <input
+                  className={field}
+                  value={form.notes}
+                  onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                />
+              </label>
+            </div>
+          ) : (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                    Full name
+                  </span>
+                  <input
+                    required
+                    className={field}
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                    Email
+                  </span>
+                  <input
+                    required
+                    type="email"
+                    className={field}
+                    value={form.email}
+                    onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                    Phone / WhatsApp
+                  </span>
+                  <input
+                    required
+                    className={field}
+                    value={form.phone}
+                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                    City
+                  </span>
+                  <input
+                    required
+                    className={field}
+                    value={form.city}
+                    onChange={(e) => setForm({ ...form, city: e.target.value })}
+                  />
+                </label>
+              </div>
+
+              <label className="block">
+                <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                  Delivery address
+                </span>
+                <input
+                  required
+                  className={field}
+                  value={form.address}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                />
+              </label>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                    Country
+                  </span>
+                  <input
+                    required
+                    className={field}
+                    value={form.country}
+                    onChange={(e) => {
+                      setForm({ ...form, country: e.target.value });
+                      setSelectedRateId(null);
+                    }}
+                  />
+                </label>
+                {isUae && (
+                  <label className="block">
+                    <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                      Emirate
+                    </span>
+                    <select
+                      required
+                      className={field}
+                      value={form.emirate}
+                      onChange={(e) => {
+                        setForm({ ...form, emirate: e.target.value });
+                        setSelectedRateId(null);
+                      }}
+                    >
+                      <option value="" disabled>
+                        Select emirate
+                      </option>
+                      {UAE_EMIRATES.map((emirate) => (
+                        <option key={emirate} value={emirate}>
+                          {emirate}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+              </div>
+
+              <label className="block">
+                <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                  Vehicle / fitment notes (optional)
+                </span>
+                <input
+                  className={field}
+                  value={form.notes}
+                  onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                />
+              </label>
+
+              {quote && quote.shippingOptions.length > 0 && (
+                <div className="border-t border-border pt-6">
+                  <p className="eyebrow">Delivery method</p>
+                  <div className="mt-3 space-y-2">
+                    {quote.shippingOptions.map((option) => {
+                      const selected = activeRateId === option.rateId;
+                      return (
+                        <label
+                          key={option.rateId}
+                          className={`flex cursor-pointer items-start gap-3 border p-4 text-sm transition-colors ${
+                            selected ? "border-primary bg-primary/5" : "border-border"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="shippingRate"
+                            className="mt-1"
+                            checked={selected}
+                            onChange={() => setSelectedRateId(option.rateId)}
+                          />
+                          <span className="flex-1">
+                            <span className="flex items-start justify-between gap-3">
+                              <span className="font-semibold text-navy">{option.name}</span>
+                              <span className="font-semibold text-navy">
+                                {option.isFree ? "Free" : formatMoneyMinor(option.amount)}
+                              </span>
+                            </span>
+                            {(option.description || option.estimate) && (
+                              <span className="mt-1 block text-xs text-muted-foreground">
+                                {[option.description, option.estimate].filter(Boolean).join(" · ")}
+                              </span>
+                            )}
+                            {!option.isFree &&
+                              option.freeThresholdMinor !== null &&
+                              option.freeThresholdMinor > 0 && (
+                                <span className="mt-1 block text-xs text-muted-foreground">
+                                  Free for merchandise orders of{" "}
+                                  {formatMoneyMinor(option.freeThresholdMinor)} or more.
+                                </span>
+                              )}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {quoteLoading && (
+                    <p className="mt-2 text-xs text-muted-foreground">Updating delivery options…</p>
+                  )}
+                </div>
+              )}
+
+              {quoteError && (
+                <div
+                  role="alert"
+                  className="border border-destructive/40 bg-destructive/5 p-4 text-sm"
+                >
+                  <p className="font-semibold text-navy">Delivery unavailable</p>
+                  <p className="mt-1 text-muted-foreground">{quoteError}</p>
+                </div>
+              )}
+
+              <div className="border-t border-border pt-6">
+                <p className="eyebrow flex items-center gap-2">
+                  <TicketPercent size={15} className="text-primary" /> Offers & discounts
+                </p>
+                <label className="mt-3 block">
+                  <span className="mb-1 block text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                    Promo code (optional)
+                  </span>
+                  <input
+                    className={field}
+                    maxLength={40}
+                    placeholder="Enter discount code"
+                    value={promoCode}
+                    onChange={(e) => setPromoCode(e.target.value)}
+                  />
+                </label>
+                {promoError && (
+                  <p className="mt-2 text-xs font-medium text-destructive">{promoError}</p>
+                )}
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Automatic offers and eligible discounts are applied when you place the order.
+                </p>
+              </div>
+            </>
+          )}
 
           <div className="border-t border-border pt-6">
             <p className="eyebrow">Payment</p>
-            <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
-              <Lock size={15} className="text-primary" /> You'll be redirected to our secure payment
-              provider to enter your card details.
-            </p>
-            <div className="mt-3 flex items-center gap-2 text-xs uppercase tracking-[0.12em] text-muted-foreground">
-              <ShieldCheck size={15} className="text-primary" /> Encrypted card processing · No card
-              details stored on this site
-            </div>
+            {paymentMode === "none" ? (
+              <div
+                role="alert"
+                className="mt-3 border border-destructive/40 bg-destructive/5 p-4 text-sm"
+              >
+                <p className="font-semibold text-navy">Online checkout isn't configured yet</p>
+                <p className="mt-2 text-muted-foreground">
+                  Configure Shopify (<span className="font-mono text-xs">SHOPIFY_STORE_DOMAIN</span>
+                  , <span className="font-mono text-xs">SHOPIFY_STOREFRONT_API_TOKEN</span>) or
+                  Stripe keys on the server, or contact us to place your order.
+                </p>
+              </div>
+            ) : paymentMode === "shopify" ? (
+              <>
+                <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
+                  <Lock size={15} className="text-primary" /> You'll be redirected to Shopify's
+                  secure checkout to enter your delivery details and payment.
+                </p>
+                <div className="mt-3 flex items-center gap-2 text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                  <ShieldCheck size={15} className="text-primary" /> Secure checkout by Shopify ·
+                  Discount codes applied on Shopify checkout
+                </div>
+              </>
+            ) : paymentMode === "stripe" ? (
+              <>
+                <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
+                  <Lock size={15} className="text-primary" /> You'll be redirected to our secure
+                  payment provider to enter your card details.
+                </p>
+                <div className="mt-3 flex items-center gap-2 text-xs uppercase tracking-[0.12em] text-muted-foreground">
+                  <ShieldCheck size={15} className="text-primary" /> Encrypted card processing · No
+                  card details stored on this site
+                </div>
+              </>
+            ) : (
+              <p className="mt-2 text-sm text-muted-foreground">Checking payment options…</p>
+            )}
           </div>
 
-          <button type="submit" disabled={submitting} className="btn-brand w-full justify-center">
-            {submitting ? "Processing…" : `Pay ${formatPrice(subtotal)} securely`}
+          <button
+            type="submit"
+            disabled={
+              submitting ||
+              (paymentMode !== "stripe" && paymentMode !== "shopify") ||
+              (!isShopify && !stripeQuoteReady)
+            }
+            className="btn-brand w-full justify-center disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {submitting
+              ? "Processing…"
+              : paymentMode === "none"
+                ? "Checkout unavailable"
+                : isShopify
+                  ? "Continue to Shopify checkout"
+                  : quoteLoading
+                    ? "Updating total…"
+                    : !quote
+                      ? "Delivery unavailable"
+                      : `Pay ${formatMoneyMinor(quote.total)} securely`}
           </button>
           <p className="text-xs text-muted-foreground">
             By placing this order you agree to be contacted for fitment confirmation and delivery
@@ -506,19 +786,60 @@ function Checkout() {
           <dl className="mt-5 space-y-3 border-t border-border pt-4 text-sm">
             <div className="flex items-center justify-between">
               <dt className="text-muted-foreground">Subtotal</dt>
-              <dd className="font-semibold">{formatPrice(subtotal)}</dd>
+              <dd className="font-semibold">
+                {quote && !isShopify ? formatMoneyMinor(quote.subtotal) : formatPrice(subtotal)}
+              </dd>
             </div>
-            <div className="flex items-center justify-between">
+            {quote && quote.discount > 0 && (
+              <div className="flex items-center justify-between">
+                <dt className="text-muted-foreground">Discount</dt>
+                <dd className="font-semibold text-primary">
+                  −{formatMoneyMinor(quote.discount)}
+                </dd>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-4">
               <dt className="text-muted-foreground">Delivery</dt>
-              <dd className="font-semibold">Confirmed after order</dd>
+              <dd className="text-right font-semibold">
+                {isShopify
+                  ? "Calculated at checkout"
+                  : quote
+                    ? quote.shipping === 0
+                      ? `${quote.shippingName ?? "Delivery"} · Free`
+                      : `${quote.shippingName ?? "Delivery"} · ${formatMoneyMinor(quote.shipping)}`
+                    : quoteLoading
+                      ? "Calculating…"
+                      : "Unavailable"}
+              </dd>
             </div>
+            {quote && !isShopify && quote.taxRateBp > 0 && (
+              <div className="flex items-center justify-between">
+                <dt className="text-muted-foreground">
+                  {quote.taxInclusive
+                    ? `VAT (${quote.taxRateBp / 100}% included)`
+                    : `VAT (${quote.taxRateBp / 100}%)`}
+                </dt>
+                <dd className="font-semibold">{formatMoneyMinor(quote.taxAmount)}</dd>
+              </div>
+            )}
             <div className="flex items-center justify-between border-t border-border pt-3 text-base">
               <dt className="font-semibold uppercase tracking-[0.1em]">Total</dt>
               <dd className="font-display text-2xl font-semibold text-navy">
-                {formatPrice(subtotal)}
+                {quote && !isShopify ? formatMoneyMinor(quote.total) : formatPrice(subtotal)}
               </dd>
             </div>
           </dl>
+          {quote?.shippingEstimate && !isShopify && (
+            <p className="mt-3 text-xs text-muted-foreground">
+              Estimated delivery: {quote.shippingEstimate}
+              {quote.taxInclusive ? " · Prices include UAE VAT." : ""}
+            </p>
+          )}
+          {isShopify && (
+            <p className="mt-3 text-xs text-muted-foreground">
+              Final pricing, delivery, taxes and any discounts are confirmed on Shopify checkout.
+            </p>
+          )}
           <Link to="/cart" className="btn-ghost mt-5">
             Back to cart
           </Link>

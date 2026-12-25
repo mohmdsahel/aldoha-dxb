@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  evaluatePromotions,
-  loyaltyPointsEarned,
-  pointsToMinorUnits,
-  type Promotion,
-} from "@/lib/promotions";
+import { evaluatePromotions, type Promotion } from "@/lib/promotions";
 
 const base: Omit<Promotion, "id" | "name" | "type" | "value"> = {
   code: null,
@@ -195,29 +190,5 @@ describe("evaluatePromotions", () => {
       promotions: [first, second],
     });
     expect(result.discount).toBe(subtotal);
-  });
-
-  it("redeems loyalty points after promotional discounts", () => {
-    const result = evaluatePromotions({
-      lines,
-      subtotal,
-      promotions: [promo({ type: "percent_off", value: 10 })],
-      pointsBalance: 5_000,
-      redeemPoints: true,
-    });
-    expect(result.discount).toBe(7_500);
-    expect(result.pointsRedeemed).toBe(5_000);
-  });
-});
-
-describe("loyalty helpers", () => {
-  it("earns 1 point per AED paid", () => {
-    expect(loyaltyPointsEarned(2_599)).toBe(25);
-    expect(loyaltyPointsEarned(99)).toBe(0);
-  });
-
-  it("converts points to minor units", () => {
-    expect(pointsToMinorUnits(250)).toBe(250);
-    expect(pointsToMinorUnits(-5)).toBe(0);
   });
 });

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { getDb, nowIso } from "./db.server";
 import {
   evaluatePromotions,
-  type AppliedPromotion,
   type Promotion,
   type PromotionResult,
   type PromotionRules,
@@ -89,6 +88,12 @@ export const savePromotion = (input: PromotionInputRecord): Promotion => {
   const now = nowIso();
   const id = input.id ?? randomUUID();
   const code = input.code?.trim() ? input.code.trim().toUpperCase() : null;
+  if (input.startsAt && input.endsAt && new Date(input.endsAt) <= new Date(input.startsAt)) {
+    throw new Error("Promotion end date must be after its start date.");
+  }
+  if ((input.type === "percent_off" || input.type === "flash_sale") && input.value > 100) {
+    throw new Error("Percentage discounts cannot exceed 100%.");
+  }
 
   const existing = db.prepare("SELECT id, created_at FROM promotions WHERE id = ?").get(id) as
     | { id: string; created_at: string }
@@ -143,20 +148,11 @@ export const deletePromotion = (id: string): void => {
   getDb().prepare("DELETE FROM promotions WHERE id = ?").run(id);
 };
 
-export const getLoyaltyBalance = (userId: string): number => {
-  const row = getDb()
-    .prepare("SELECT COALESCE(SUM(delta), 0) AS balance FROM loyalty_ledger WHERE user_id = ?")
-    .get(userId) as { balance: number };
-  return Number(row.balance);
-};
-
 export const evaluateForCheckout = (input: {
   lines: PromoLine[];
   subtotal: number;
   promoCode?: string | null;
-  userId?: string | null;
   customerEmail: string;
-  redeemPoints?: boolean;
 }): PromotionResult => {
   const db = getDb();
   const all = listPromotions();
@@ -179,44 +175,10 @@ export const evaluateForCheckout = (input: {
     };
   });
 
-  const pointsBalance = input.userId ? getLoyaltyBalance(input.userId) : 0;
   return evaluatePromotions({
     lines: input.lines,
     subtotal: input.subtotal,
     promotions,
     promoCode: input.promoCode ?? null,
-    pointsBalance,
-    redeemPoints: Boolean(input.redeemPoints && input.userId),
   });
-};
-
-export const recordPromotionUsage = (input: {
-  orderId: string;
-  customerEmail: string;
-  applied: AppliedPromotion[];
-  userId?: string | null;
-  pointsRedeemed: number;
-}): void => {
-  const db = getDb();
-  const now = nowIso();
-  const insert = db.prepare(
-    `INSERT INTO promotion_redemptions (id, promotion_id, order_id, customer_email, discount, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  );
-  for (const item of input.applied) {
-    insert.run(
-      randomUUID(),
-      item.promotionId,
-      input.orderId,
-      input.customerEmail.toLowerCase(),
-      item.amount,
-      now,
-    );
-  }
-  if (input.userId && input.pointsRedeemed > 0) {
-    db.prepare(
-      `INSERT INTO loyalty_ledger (id, user_id, order_id, delta, reason, created_at)
-       VALUES (?, ?, ?, ?, 'order_redeemed', ?)`,
-    ).run(randomUUID(), input.userId, input.orderId, -input.pointsRedeemed, now);
-  }
 };

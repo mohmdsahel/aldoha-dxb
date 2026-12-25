@@ -8,6 +8,7 @@ import {
   updateAdminReturn,
 } from "@/lib/admin";
 import type { Order } from "@/lib/orders.server";
+import { orderTotalAmount } from "@/lib/pricing";
 import type { DisputeRecord, RefundRecord, ReturnRecord } from "@/lib/returns.server";
 import {
   AdminError,
@@ -151,8 +152,8 @@ function AdminReturns() {
                   </p>
                   <p className="mt-1 text-sm text-muted-foreground">{item.reason}</p>
                   <ul className="mt-2 text-xs">
-                    {item.items.map((line) => (
-                      <li key={line.productId}>
+                    {item.items.map((line, index) => (
+                      <li key={`${line.sku}-${JSON.stringify(line.options ?? {})}-${index}`}>
                         {line.quantity} × {line.name} ({formatAed(line.unitAmount * line.quantity)})
                       </li>
                     ))}
@@ -243,7 +244,7 @@ function AdminReturns() {
             <option value="">Select an order…</option>
             {refundableOrders.map((order) => (
               <option key={order.id} value={order.id}>
-                {order.reference} — {formatAed(Math.max(0, order.subtotal - order.discount))} (
+                {order.reference} — {formatAed(orderTotalAmount(order))} (
                 {order.status})
               </option>
             ))}
@@ -271,8 +272,8 @@ function AdminReturns() {
           </button>
         </form>
         <p className="mt-3 text-xs text-muted-foreground">
-          Refunds are sent to Stripe automatically when configured; otherwise they are recorded in
-          demo mode. Partial refunds are supported up to the remaining paid balance.
+          Refunds are issued through Stripe against the original payment. Partial refunds are
+          supported up to the remaining paid balance.
         </p>
       </Panel>
 

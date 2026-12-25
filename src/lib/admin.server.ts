@@ -1,8 +1,27 @@
-import { randomUUID } from "node:crypto";
 import { getDb, nowIso } from "./db.server";
 import { requirePermission } from "./auth.server";
+import {
+  adjustProductStock,
+  listInventoryItems,
+  type InventoryItemRow,
+  type InventoryMovementLogRow,
+} from "./inventory.server";
 import { recordAudit, type Order, type OrderStatus } from "./orders.server";
+import { orderNetAmount, orderTotalAmount } from "./pricing";
+import type { TaxSettings } from "./pricing";
 import { isRole, ROLES, type Role } from "./rbac";
+import type { FulfillmentSummary } from "./fulfillment";
+import type { CancelOrderResult, Shipment } from "./fulfillment.server";
+import type { OrderEvent } from "./order-events.server";
+import type { DocumentSummary } from "./invoicing";
+import type { AnyTaxDocument } from "./invoicing";
+import type { RefundRecord, ReturnRecord } from "./returns.server";
+import type {
+  EmailConfigStatus,
+  EmailOutboxRow,
+  EmailProcessResult,
+  EmailStats,
+} from "./email.server";
 
 const db = () => getDb();
 
@@ -17,26 +36,8 @@ export type AdminUser = {
   lastLoginAt: string | null;
 };
 
-export type InventoryRow = {
-  productId: string;
-  sku: string;
-  name: string;
-  category: string;
-  inStock: boolean;
-  price: number;
-  image: string;
-  loggedAdjustments: number;
-};
-
-export type InventoryLogRow = {
-  id: string;
-  productId: string;
-  sku: string;
-  delta: number;
-  reason: string;
-  orderId: string | null;
-  createdAt: string;
-};
+export type InventoryRow = InventoryItemRow;
+export type InventoryLogRow = InventoryMovementLogRow;
 
 export type AuditRow = {
   id: string;
@@ -53,6 +54,7 @@ export type DashboardStats = {
   ordersPaid: number;
   ordersPending: number;
   revenue: number;
+  taxCollected: number;
   refunded: number;
   disputesOpen: number;
   returnsOpen: number;
@@ -60,32 +62,91 @@ export type DashboardStats = {
   activePromotions: number;
   fraudFlags: number;
   recentOrders: Order[];
+  shopifyConfigured: boolean;
   stripeConfigured: boolean;
-  demoPaymentsEnabled: boolean;
   focus6Configured: boolean;
+  emailConfigured: boolean;
+  emailsQueued: number;
+  emailsFailed: number;
 };
 
 export type ReportSummary = {
   revenue: number;
+  taxCollected: number;
   discounts: number;
   refunds: number;
   orderCount: number;
   averageOrderValue: number;
   byDay: Array<{ day: string; orders: number; revenue: number }>;
-  topProducts: Array<{ productId: string; name: string; quantity: number; revenue: number }>;
+  topProducts: Array<{
+    productId: string;
+    name: string;
+    category: string;
+    quantity: number;
+    revenue: number;
+  }>;
   byStatus: Array<{ status: string; count: number }>;
 };
 
 export type AdminSettings = {
   appOrigin: string | null;
   dbPath: string | null;
+  shopifyConfigured: boolean;
+  shopifyStoreDomain: string | null;
+  shopifyApiVersion: string | null;
   stripeConfigured: boolean;
   stripeWebhookConfigured: boolean;
-  demoPaymentsEnabled: boolean;
   focus6Configured: boolean;
   focus6Url: string | null;
   adminSeedConfigured: boolean;
   nodeEnv: string;
+  emailConfigured: boolean;
+  emailProvider: "resend";
+  emailFrom: string | null;
+  emailReplyTo: string | null;
+  emailsQueued: number;
+  emailsFailed: number;
+  emailsSent: number;
+};
+
+export type AdminFulfillmentQueueItem = {
+  order: Order;
+  fulfillment: FulfillmentSummary;
+  shipments: Shipment[];
+};
+
+export type AdminFulfillmentWorkspace = {
+  queue: AdminFulfillmentQueueItem[];
+  recentShipments: Shipment[];
+};
+
+export type AdminOrderEvent = Pick<
+  OrderEvent,
+  "id" | "type" | "title" | "description" | "visibleToCustomer" | "actor" | "createdAt"
+>;
+
+export type AdminOrderDetail = {
+  order: Order;
+  events: AdminOrderEvent[];
+  shipments: Shipment[];
+  fulfillment: FulfillmentSummary;
+  returns: ReturnRecord[];
+  refunds: RefundRecord[];
+  documents: DocumentSummary[];
+};
+
+export type AdminPackingSlip = {
+  order: Order;
+  fulfillment: FulfillmentSummary;
+  shipments: Shipment[];
+  seller: TaxSettings;
+  generatedAt: string;
+};
+
+export type AdminEmailWorkspace = {
+  rows: EmailOutboxRow[];
+  stats: EmailStats;
+  config: EmailConfigStatus;
 };
 
 const SETTLED: OrderStatus[] = ["paid", "fulfilled", "partially_refunded", "refunded", "disputed"];
@@ -106,33 +167,48 @@ export const getDashboard = async (): Promise<DashboardStats> => {
   const orders = await import("./orders.server");
   const payments = await import("./payments.server");
   const focus6 = await import("./focus6.server");
+  const shopify = await import("./shopify.server");
+  const email = await import("./email.server");
   const database = db();
+  const emailStats = email.getEmailStats();
 
-  const count = (sql: string) =>
-    Number((database.prepare(sql).get() as { n: number }).n);
+  const count = (sql: string) => Number((database.prepare(sql).get() as { n: number }).n);
   const orderList = orders.listOrders({ limit: 500 });
-  const revenue = orderList
-    .filter((order) => SETTLED.includes(order.status))
-    .reduce((sum, order) => sum + Math.max(0, order.subtotal - order.discount), 0);
+  const settledOrders = orderList.filter((order) => SETTLED.includes(order.status));
+  const revenue = settledOrders.reduce((sum, order) => sum + orderNetAmount(order), 0);
+  const taxCollected = settledOrders.reduce(
+    (sum, order) => sum + Math.max(0, order.taxAmount ?? 0),
+    0,
+  );
   const refundedRow = database
     .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM refunds WHERE status = 'succeeded'")
     .get() as { total: number };
 
   return {
     ordersTotal: count("SELECT COUNT(*) AS n FROM orders"),
-    ordersPaid: count("SELECT COUNT(*) AS n FROM orders WHERE status IN ('paid','fulfilled','partially_refunded','refunded','disputed')"),
+    ordersPaid: count(
+      "SELECT COUNT(*) AS n FROM orders WHERE status IN ('paid','fulfilled','partially_refunded','refunded','disputed')",
+    ),
     ordersPending: count("SELECT COUNT(*) AS n FROM orders WHERE status = 'pending'"),
     revenue,
+    taxCollected,
     refunded: Number(refundedRow.total),
-    disputesOpen: count("SELECT COUNT(*) AS n FROM disputes WHERE status NOT IN ('won','lost','warning_closed','charge_refunded')"),
-    returnsOpen: count("SELECT COUNT(*) AS n FROM returns WHERE status IN ('requested','approved','received')"),
+    disputesOpen: count(
+      "SELECT COUNT(*) AS n FROM disputes WHERE status NOT IN ('won','lost','warning_closed','charge_refunded')",
+    ),
+    returnsOpen: count(
+      "SELECT COUNT(*) AS n FROM returns WHERE status IN ('requested','approved','received')",
+    ),
     usersTotal: count("SELECT COUNT(*) AS n FROM users"),
     activePromotions: count("SELECT COUNT(*) AS n FROM promotions WHERE active = 1"),
     fraudFlags: count("SELECT COUNT(*) AS n FROM fraud_flags"),
     recentOrders: orderList.slice(0, 10),
+    shopifyConfigured: shopify.isShopifyConfigured(),
     stripeConfigured: payments.isStripeConfigured(),
-    demoPaymentsEnabled: payments.isDemoPaymentsEnabled(),
     focus6Configured: focus6.focus6Config() !== null,
+    emailConfigured: emailStats.configured,
+    emailsQueued: emailStats.counts.queued,
+    emailsFailed: emailStats.counts.failed,
   };
 };
 
@@ -152,7 +228,7 @@ export const listAdminOrders = async (filter?: {
 
 const ALLOWED_MANUAL_TRANSITIONS: Record<string, OrderStatus[]> = {
   pending: ["cancelled"],
-  paid: ["fulfilled", "cancelled"],
+  paid: ["fulfilled"],
   fulfilled: ["paid"],
 };
 
@@ -163,67 +239,299 @@ export const updateOrderStatus = async (input: {
 }): Promise<Order> => {
   const actor = requirePermission("orders.write");
   const orders = await import("./orders.server");
+  const payments = await import("./payments.server");
   const order = orders.getOrder(input.orderId);
   if (!order) throw new Error("Order not found.");
   const allowed = ALLOWED_MANUAL_TRANSITIONS[order.status] ?? [];
   if (!allowed.includes(input.status)) {
     throw new Error(`Cannot change an order from ${order.status} to ${input.status}.`);
   }
-  const now = nowIso();
-  db().prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?").run(
-    input.status,
-    now,
-    order.id,
-  );
-  recordAudit({
+  if (
+    input.status === "cancelled" &&
+    order.paymentMode === "stripe" &&
+    order.paymentRef &&
+    payments.isStripeConfigured()
+  ) {
+    try {
+      await payments.expireStripeCheckoutSession(order.paymentRef);
+    } catch (error) {
+      console.error("Failed to expire Stripe checkout session during cancellation", error);
+    }
+  }
+  if (
+    input.status === "paid" &&
+    order.status === "fulfilled" &&
+    Number(
+      (
+        db().prepare("SELECT fulfilled_by_shipments FROM orders WHERE id = ?").get(order.id) as
+          { fulfilled_by_shipments: number | null } | undefined
+      )?.fulfilled_by_shipments ?? 0,
+    ) === 1
+  ) {
+    throw new Error(
+      "This order was fulfilled automatically by its shipments. Cancel a shipment to reopen it.",
+    );
+  }
+  const updated = orders.setOrderStatus(order.id, input.status, input.reason, {
     actor: `user:${actor.id}`,
-    action: `order.status.${input.status}`,
-    entity: "order",
-    entityId: order.id,
-    details: { from: order.status, reason: input.reason ?? null },
+    details: { from: order.status },
   });
-  return orders.getOrder(order.id)!;
+  return updated!;
 };
 
-export const listInventory = async (): Promise<{
+const flushEmailOutbox = async (limit = 10): Promise<void> => {
+  try {
+    const email = await import("./email.server");
+    await email.processEmailOutbox({ limit });
+  } catch (error) {
+    console.error("Email outbox processing failed after admin action", error);
+  }
+};
+
+export const listFulfillmentWorkspace = async (): Promise<AdminFulfillmentWorkspace> => {
+  requirePermission("fulfillment.read");
+  const orders = await import("./orders.server");
+  const fulfillment = await import("./fulfillment.server");
+  const all = orders.listOrders({ limit: 400 });
+  const queue: AdminFulfillmentQueueItem[] = [];
+  for (const order of all) {
+    if (order.status !== "paid" && order.status !== "partially_refunded") continue;
+    const state = fulfillment.getOrderShipmentState(order);
+    if (state.summary.status === "fulfilled") continue;
+    queue.push({ order, fulfillment: state.summary, shipments: state.shipments });
+  }
+  const recentShipments = fulfillment.listShipments({ limit: 100 });
+  return { queue, recentShipments };
+};
+
+export const createAdminShipment = async (input: {
+  orderId: string;
+  items: Array<{ lineIndex: number; quantity: number }>;
+  carrier: string;
+  service?: string | undefined;
+  trackingNumber?: string | null | undefined;
+  trackingUrl?: string | null | undefined;
+  notes?: string | undefined;
+  status: "pending" | "shipped";
+}): Promise<Shipment> => {
+  const actor = requirePermission("fulfillment.write");
+  const fulfillment = await import("./fulfillment.server");
+  const notifications = await import("./notifications.server");
+  const shipment = fulfillment.createShipment({
+    orderId: input.orderId,
+    items: input.items,
+    carrier: input.carrier,
+    service: input.service,
+    trackingNumber: input.trackingNumber,
+    trackingUrl: input.trackingUrl,
+    notes: input.notes,
+    status: input.status,
+    actor: `user:${actor.id}`,
+    origin: notifications.resolveEmailOrigin(),
+  });
+  await flushEmailOutbox();
+  return shipment;
+};
+
+export const markAdminShipmentShipped = async (
+  shipmentId: string,
+  input: {
+    carrier?: string | undefined;
+    service?: string | undefined;
+    trackingNumber?: string | null | undefined;
+    trackingUrl?: string | null | undefined;
+    notes?: string | undefined;
+  },
+): Promise<Shipment> => {
+  const actor = requirePermission("fulfillment.write");
+  const fulfillment = await import("./fulfillment.server");
+  const notifications = await import("./notifications.server");
+  const shipment = fulfillment.markShipmentShipped(shipmentId, {
+    ...input,
+    actor: `user:${actor.id}`,
+    origin: notifications.resolveEmailOrigin(),
+  });
+  await flushEmailOutbox();
+  return shipment;
+};
+
+export const markAdminShipmentDelivered = async (shipmentId: string): Promise<Shipment> => {
+  const actor = requirePermission("fulfillment.write");
+  const fulfillment = await import("./fulfillment.server");
+  const notifications = await import("./notifications.server");
+  const shipment = fulfillment.markShipmentDelivered(shipmentId, {
+    actor: `user:${actor.id}`,
+    origin: notifications.resolveEmailOrigin(),
+  });
+  await flushEmailOutbox();
+  return shipment;
+};
+
+export const cancelAdminShipment = async (input: {
+  shipmentId: string;
+  reason: string;
+}): Promise<Shipment> => {
+  const actor = requirePermission("fulfillment.write");
+  const fulfillment = await import("./fulfillment.server");
+  return fulfillment.cancelShipment(input.shipmentId, {
+    reason: input.reason,
+    actor: `user:${actor.id}`,
+  });
+};
+
+export const cancelAdminOrder = async (input: {
+  orderId: string;
+  reason: string;
+  restock: boolean;
+}): Promise<CancelOrderResult> => {
+  const actor = requirePermission("fulfillment.write");
+  const orders = await import("./orders.server");
+  const payments = await import("./payments.server");
+  const fulfillment = await import("./fulfillment.server");
+  const notifications = await import("./notifications.server");
+  const order = orders.getOrder(input.orderId);
+  if (!order) throw new Error("Order not found.");
+  if (["paid", "fulfilled", "partially_refunded"].includes(order.status)) {
+    const { can } = await import("./rbac");
+    if (!can(actor.role, "payments.write")) {
+      throw new Error("Cancelling a paid order issues a refund and requires payments permission.");
+    }
+  }
+  if (
+    order.paymentMode === "stripe" &&
+    order.paymentRef &&
+    order.status === "pending" &&
+    payments.isStripeConfigured()
+  ) {
+    try {
+      await payments.expireStripeCheckoutSession(order.paymentRef);
+    } catch (error) {
+      console.error("Failed to expire Stripe checkout session during admin cancellation", error);
+    }
+  }
+  const result = await fulfillment.cancelOrderWithRestock({
+    orderId: order.id,
+    reason: input.reason,
+    restock: input.restock,
+    actor: `user:${actor.id}`,
+    origin: notifications.resolveEmailOrigin(),
+  });
+  await flushEmailOutbox();
+  return result;
+};
+
+export const getAdminOrderDetail = async (orderId: string): Promise<AdminOrderDetail> => {
+  requirePermission("fulfillment.read");
+  const orders = await import("./orders.server");
+  const fulfillment = await import("./fulfillment.server");
+  const orderEvents = await import("./order-events.server");
+  const returns = await import("./returns.server");
+  const invoices = await import("./invoices.server");
+  const order = orders.getOrder(orderId);
+  if (!order) throw new Error("Order not found.");
+  const state = fulfillment.getOrderShipmentState(order);
+  return {
+    order,
+    events: orderEvents
+      .listOrderEvents(order.id, { limit: 200 })
+      .map(({ metadata: _metadata, ...event }) => event),
+    shipments: state.shipments,
+    fulfillment: state.summary,
+    returns: returns.listReturns().filter((record) => record.orderId === order.id),
+    refunds: returns.listRefunds().filter((refund) => refund.orderId === order.id),
+    documents: invoices.listDocumentsForOrders([order.id]),
+  };
+};
+
+export const getPackingSlip = async (orderId: string): Promise<AdminPackingSlip> => {
+  requirePermission("fulfillment.read");
+  const orders = await import("./orders.server");
+  const fulfillment = await import("./fulfillment.server");
+  const pricing = await import("./pricing.server");
+  const order = orders.getOrder(orderId);
+  if (!order) throw new Error("Order not found.");
+  const state = fulfillment.getOrderShipmentState(order);
+  return {
+    order,
+    fulfillment: state.summary,
+    shipments: state.shipments.filter((shipment) => shipment.status !== "cancelled"),
+    seller: pricing.loadTaxSettings(db()),
+    generatedAt: nowIso(),
+  };
+};
+
+export const listAdminEmails = async (filter?: {
+  status?: string | undefined;
+}): Promise<AdminEmailWorkspace> => {
+  requirePermission("emails.read");
+  const email = await import("./email.server");
+  return {
+    rows: email.listEmailOutbox({ status: filter?.status, limit: 300 }),
+    stats: email.getEmailStats(),
+    config: email.getEmailConfigStatus(),
+  };
+};
+
+export const resendAdminEmail = async (id: string): Promise<EmailProcessResult> => {
+  const actor = requirePermission("emails.write");
+  const email = await import("./email.server");
+  email.resendEmailRow(id);
+  recordAudit({
+    actor: `user:${actor.id}`,
+    action: "email.resent",
+    entity: "email",
+    entityId: id,
+  });
+  return email.processEmailOutbox({ limit: 10 });
+};
+
+export const retryAdminEmailQueue = async (): Promise<{
+  retried: number;
+  result: EmailProcessResult;
+}> => {
+  const actor = requirePermission("emails.write");
+  const email = await import("./email.server");
+  const retried = email.retryFailedEmailRows();
+  recordAudit({
+    actor: `user:${actor.id}`,
+    action: "email.queue_retried",
+    entity: "email",
+    entityId: null,
+    details: { retried },
+  });
+  const result = await email.processEmailOutbox({ limit: 25 });
+  return { retried, result };
+};
+
+export const processAdminEmailQueue = async (): Promise<EmailProcessResult> => {
+  requirePermission("emails.write");
+  const email = await import("./email.server");
+  return email.processEmailOutbox({ limit: 25 });
+};
+
+export { flushEmailOutbox };
+
+export const listInventory = async (
+  input: { query?: string | undefined; limit?: number | undefined } = {},
+): Promise<{
   products: InventoryRow[];
   logs: InventoryLogRow[];
   live: boolean;
+  source: "shopify" | "focus6" | "database" | "static";
+  total: number;
+  matching: number;
 }> => {
   requirePermission("inventory.read");
   const catalogue = await import("./catalog.server");
-  const { products, live } = await catalogue.loadCatalogue();
-  const database = db();
-  const sums = database
-    .prepare("SELECT product_id, COALESCE(SUM(delta), 0) AS total FROM inventory_logs GROUP BY product_id")
-    .all() as Array<{ product_id: string; total: number }>;
-  const sumById = new Map(sums.map((row) => [row.product_id, Number(row.total)]));
-  const logs = (
-    database
-      .prepare("SELECT * FROM inventory_logs ORDER BY created_at DESC LIMIT 100")
-      .all() as Array<Record<string, unknown>>
-  ).map((row) => ({
-    id: String(row["id"]),
-    productId: String(row["product_id"]),
-    sku: String(row["sku"]),
-    delta: Number(row["delta"]),
-    reason: String(row["reason"]),
-    orderId: row["order_id"] ? String(row["order_id"]) : null,
-    createdAt: String(row["created_at"]),
-  }));
+  const { live, source } = await catalogue.loadCatalogue();
+  const result = await listInventoryItems(input);
   return {
     live,
-    products: products.map((product) => ({
-      productId: product.id,
-      sku: product.sku,
-      name: product.name,
-      category: product.category,
-      inStock: product.inStock,
-      price: product.price,
-      image: product.image,
-      loggedAdjustments: sumById.get(product.id) ?? 0,
-    })),
-    logs,
+    source,
+    total: result.total,
+    matching: result.matching,
+    products: result.products,
+    logs: result.logs,
   };
 };
 
@@ -231,29 +539,28 @@ export const adjustInventory = async (input: {
   productId: string;
   delta: number;
   reason: string;
-}): Promise<{ ok: true }> => {
+}): Promise<{ ok: true; quantity: number; available: number }> => {
   const actor = requirePermission("inventory.write");
-  const { shopProducts } = await import("./shop-data");
-  const product = shopProducts.find((item) => item.id === input.productId);
-  if (!product) throw new Error("Product not found.");
-  if (!Number.isInteger(input.delta) || input.delta === 0) {
-    throw new Error("Adjustment must be a non-zero whole number.");
-  }
-  const database = db();
-  database
-    .prepare(
-      `INSERT INTO inventory_logs (id, product_id, sku, delta, reason, order_id, created_at)
-       VALUES (?, ?, ?, ?, ?, NULL, ?)`,
-    )
-    .run(randomUUID(), product.id, product.sku, input.delta, input.reason.trim().slice(0, 200) || "manual_adjustment", nowIso());
+  const reason = input.reason.trim().slice(0, 200) || "manual_adjustment";
+  const result = adjustProductStock({
+    productId: input.productId,
+    delta: input.delta,
+    reason,
+    actor: `user:${actor.id}`,
+  });
   recordAudit({
     actor: `user:${actor.id}`,
     action: "inventory.adjusted",
     entity: "product",
-    entityId: product.id,
-    details: { sku: product.sku, delta: input.delta, reason: input.reason },
+    entityId: input.productId,
+    details: {
+      delta: input.delta,
+      reason,
+      quantity: result.quantity,
+      available: result.available,
+    },
   });
-  return { ok: true };
+  return { ok: true, quantity: result.quantity, available: result.available };
 };
 
 export const reconcileOrderPayment = async (orderId: string): Promise<Order> => {
@@ -274,8 +581,7 @@ export const reconcileOrderPayment = async (orderId: string): Promise<Order> => 
       orderId: order.id,
       provider: "stripe",
       providerRef: session.id,
-      paymentIntentId:
-        typeof session.payment_intent === "string" ? session.payment_intent : null,
+      paymentIntentId: typeof session.payment_intent === "string" ? session.payment_intent : null,
       ...(typeof session.amount_total === "number" ? { amount: session.amount_total } : {}),
       ...(typeof session.currency === "string" ? { currency: session.currency } : {}),
     });
@@ -321,28 +627,22 @@ export const listAudit = async (limit = 100): Promise<AuditRow[]> => {
 
 export const getAdminUsers = async (): Promise<AdminUser[]> => {
   requirePermission("users.read");
-  const rows = db().prepare("SELECT * FROM users ORDER BY created_at DESC LIMIT 500").all() as Array<
-    Record<string, unknown>
-  >;
+  const rows = db()
+    .prepare("SELECT * FROM users ORDER BY created_at DESC LIMIT 500")
+    .all() as Array<Record<string, unknown>>;
   return rows.map(rowToUser);
 };
 
-export const setUserRole = async (input: {
-  userId: string;
-  role: Role;
-}): Promise<AdminUser> => {
+export const setUserRole = async (input: { userId: string; role: Role }): Promise<AdminUser> => {
   const actor = requirePermission("users.write");
   if (!ROLES.includes(input.role)) throw new Error("Invalid role.");
   if (input.userId === actor.id) throw new Error("You cannot change your own role.");
   const target = db().prepare("SELECT * FROM users WHERE id = ?").get(input.userId) as
-    | Record<string, unknown>
-    | undefined;
+    Record<string, unknown> | undefined;
   if (!target) throw new Error("User not found.");
-  db().prepare("UPDATE users SET role = ?, updated_at = ? WHERE id = ?").run(
-    input.role,
-    nowIso(),
-    input.userId,
-  );
+  db()
+    .prepare("UPDATE users SET role = ?, updated_at = ? WHERE id = ?")
+    .run(input.role, nowIso(), input.userId);
   recordAudit({
     actor: `user:${actor.id}`,
     action: "user.role_changed",
@@ -350,7 +650,9 @@ export const setUserRole = async (input: {
     entityId: input.userId,
     details: { from: target["role"], to: input.role },
   });
-  return rowToUser(db().prepare("SELECT * FROM users WHERE id = ?").get(input.userId) as Record<string, unknown>);
+  return rowToUser(
+    db().prepare("SELECT * FROM users WHERE id = ?").get(input.userId) as Record<string, unknown>,
+  );
 };
 
 export const setUserStatus = async (input: {
@@ -361,11 +663,9 @@ export const setUserStatus = async (input: {
   if (input.userId === actor.id) throw new Error("You cannot change your own account status.");
   const target = db().prepare("SELECT id FROM users WHERE id = ?").get(input.userId);
   if (!target) throw new Error("User not found.");
-  db().prepare("UPDATE users SET status = ?, updated_at = ? WHERE id = ?").run(
-    input.status,
-    nowIso(),
-    input.userId,
-  );
+  db()
+    .prepare("UPDATE users SET status = ?, updated_at = ? WHERE id = ?")
+    .run(input.status, nowIso(), input.userId);
   if (input.status === "suspended") {
     db().prepare("DELETE FROM sessions WHERE user_id = ?").run(input.userId);
   }
@@ -376,7 +676,9 @@ export const setUserStatus = async (input: {
     entityId: input.userId,
     details: { status: input.status },
   });
-  return rowToUser(db().prepare("SELECT * FROM users WHERE id = ?").get(input.userId) as Record<string, unknown>);
+  return rowToUser(
+    db().prepare("SELECT * FROM users WHERE id = ?").get(input.userId) as Record<string, unknown>,
+  );
 };
 
 export const getReports = async (): Promise<ReportSummary> => {
@@ -391,19 +693,25 @@ export const getReports = async (): Promise<ReportSummary> => {
   const productMap = new Map<string, { name: string; quantity: number; revenue: number }>();
   const statusMap = new Map<string, number>();
   let revenue = 0;
+  let taxCollected = 0;
   let discounts = 0;
 
   for (const order of all) {
     statusMap.set(order.status, (statusMap.get(order.status) ?? 0) + 1);
     if (!SETTLED.includes(order.status)) continue;
-    const total = Math.max(0, order.subtotal - order.discount);
+    const orderGross = orderTotalAmount(order);
+    const orderTax = Math.max(0, order.taxAmount ?? 0);
+    const total = Math.max(0, orderGross - orderTax);
     revenue += total;
+    taxCollected += orderTax;
     discounts += order.discount;
     const day = order.createdAt.slice(0, 10);
     const entry = byDayMap.get(day) ?? { orders: 0, revenue: 0 };
     entry.orders += 1;
     entry.revenue += total;
     byDayMap.set(day, entry);
+    const inclusiveDivisor =
+      order.taxInclusive && order.taxRateBp > 0 ? 10000 + order.taxRateBp : 10000;
     for (const line of order.lines) {
       const product = productMap.get(line.productId) ?? {
         name: line.name,
@@ -411,7 +719,10 @@ export const getReports = async (): Promise<ReportSummary> => {
         revenue: 0,
       };
       product.quantity += line.quantity;
-      product.revenue += line.unitAmount * line.quantity;
+      product.revenue +=
+        order.taxInclusive && order.taxRateBp > 0
+          ? Math.round((line.unitAmount * line.quantity * 10000) / inclusiveDivisor)
+          : line.unitAmount * line.quantity;
       productMap.set(line.productId, product);
     }
   }
@@ -422,6 +733,7 @@ export const getReports = async (): Promise<ReportSummary> => {
 
   return {
     revenue,
+    taxCollected,
     discounts,
     refunds: Number(refundedRow.total),
     orderCount: settled.length,
@@ -431,7 +743,11 @@ export const getReports = async (): Promise<ReportSummary> => {
       .sort((a, b) => a.day.localeCompare(b.day))
       .slice(-30),
     topProducts: [...productMap.entries()]
-      .map(([productId, value]) => ({ productId, ...value, category: categoryById.get(productId) ?? "" }))
+      .map(([productId, value]) => ({
+        productId,
+        ...value,
+        category: categoryById.get(productId) ?? "",
+      }))
       .sort((a, b) => b.revenue - a.revenue)
       .slice(0, 10),
     byStatus: [...statusMap.entries()].map(([status, count]) => ({ status, count })),
@@ -442,26 +758,51 @@ export const getAdminSettings = async (): Promise<AdminSettings> => {
   requirePermission("settings.read");
   const payments = await import("./payments.server");
   const focus6 = await import("./focus6.server");
+  const shopify = await import("./shopify.server");
+  const email = await import("./email.server");
+  const shopifyCfg = shopify.shopifyConfig();
+  const emailConfigStatus = email.getEmailConfigStatus();
+  const emailStats = email.getEmailStats();
   return {
     appOrigin: process.env["APP_ORIGIN"]?.trim() || null,
     dbPath: process.env["ORDERS_DB_PATH"]?.trim() || null,
+    shopifyConfigured: shopifyCfg !== null,
+    shopifyStoreDomain: shopifyCfg?.domain ?? null,
+    shopifyApiVersion: shopifyCfg?.apiVersion ?? null,
     stripeConfigured: payments.isStripeConfigured(),
     stripeWebhookConfigured: payments.stripeWebhookSecret() !== null,
-    demoPaymentsEnabled: payments.isDemoPaymentsEnabled(),
     focus6Configured: focus6.focus6Config() !== null,
     focus6Url: process.env["FOCUS6_API_URL"]?.trim() || null,
-    adminSeedConfigured: Boolean(process.env["ADMIN_EMAIL"]?.trim() && process.env["ADMIN_PASSWORD"]),
+    adminSeedConfigured: Boolean(
+      process.env["ADMIN_EMAIL"]?.trim() && process.env["ADMIN_PASSWORD"],
+    ),
     nodeEnv: process.env["NODE_ENV"] ?? "development",
+    emailConfigured: emailConfigStatus.configured,
+    emailProvider: emailConfigStatus.provider,
+    emailFrom: emailConfigStatus.from,
+    emailReplyTo: emailConfigStatus.replyTo,
+    emailsQueued: emailStats.counts.queued,
+    emailsFailed: emailStats.counts.failed,
+    emailsSent: emailStats.counts.sent,
   };
 };
 
 export const listFraudFlags = async (): Promise<
-  Array<{ id: string; orderId: string | null; email: string | null; ip: string | null; score: number; decision: string; reasons: string[]; createdAt: string }>
+  Array<{
+    id: string;
+    orderId: string | null;
+    email: string | null;
+    ip: string | null;
+    score: number;
+    decision: string;
+    reasons: string[];
+    createdAt: string;
+  }>
 > => {
   requirePermission("orders.read");
-  const rows = db().prepare("SELECT * FROM fraud_flags ORDER BY created_at DESC LIMIT 200").all() as Array<
-    Record<string, unknown>
-  >;
+  const rows = db()
+    .prepare("SELECT * FROM fraud_flags ORDER BY created_at DESC LIMIT 200")
+    .all() as Array<Record<string, unknown>>;
   return rows.map((row) => ({
     id: String(row["id"]),
     orderId: row["order_id"] ? String(row["order_id"]) : null,
